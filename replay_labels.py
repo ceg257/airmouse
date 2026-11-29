@@ -43,10 +43,23 @@ PALETTE = ['#ff5c8a', '#ffa94d', '#ffe066', '#a0e57c', '#66d9e8',
            '#b197fc', '#f68b6b', '#94d82d', '#f783ac', '#63e6be']
 GUIDE_START = 'guide_cue_painted'
 MANUAL_CLOSE = ('end', 'auto_end', 'interrupted')
+TARGET_COLORS = {'index_click':'#ff5c8a', 'middle_click':'#a0e57c', 'pinch':'#ffe066',
+                 'clutch_thumb_ring':'#f783ac', 'clutch_three_open':'#94d82d'}
 
 
 def color_for(label):
     """Stable class colour: same label -> same colour across sessions."""
+    label = str(label)
+    if label in TARGET_COLORS:
+        return TARGET_COLORS[label]
+    if label.startswith('other_'):
+        return '#ffa94d'
+    if label in {'rest_supported', 'rest_aiming'}:
+        return '#66d9e8'
+    if label == 'background_use':
+        return '#b197fc'
+    if label == 'review_needed':
+        return '#a8adb8'
     return PALETTE[zlib.crc32(str(label).encode('utf-8')) % len(PALETTE)]
 
 
@@ -178,6 +191,8 @@ def _guide_intervals(rows, clock):
         payload = _json_label(row.get('label'))
         if not payload:
             continue
+        if payload.get('capture_mode'):
+            continue
         when = _row_time(row, clock)
         if when is None:
             continue
@@ -206,6 +221,45 @@ def _guide_intervals(rows, clock):
         if any(when < bad <= end for bad in invalid_times):
             continue
         intervals.append(dict(label=action, start=when, end=end, source='guide', trial=trial))
+    return intervals
+
+
+def _protocol_intervals(rows, clock):
+    """Pair completed attempts by event identity, including the recovery cue."""
+    attempts = {}
+    for row in rows:
+        payload = _json_label(row.get('label'))
+        if not payload or not payload.get('capture_mode'):
+            continue
+        mode = payload['capture_mode']
+        prefix = 'guide_' if mode == 'target' else 'capture_'
+        event = row.get('event') or ''
+        if event not in {prefix + 'cue_painted', prefix + 'trial_complete', prefix + 'trial_invalid'}:
+            continue
+        key = (row.get('segment'), mode, payload.get('trial'), payload.get('attempt'))
+        label = payload.get('action')
+        if not isinstance(label, str) or not label:
+            continue
+        attempt = attempts.setdefault(key, {'phases': {}, 'label': label})
+        when = _row_time(row, clock)
+        if when is None:
+            continue
+        if event == prefix + 'cue_painted':
+            attempt['phases'][payload.get('phase')] = when
+        elif event == prefix + 'trial_invalid':
+            attempt['invalid'] = True
+        else:
+            attempt['complete'] = when
+    intervals = []
+    for (_, mode, trial, _), attempt in attempts.items():
+        phases, complete = attempt['phases'], attempt.get('complete')
+        if attempt.get('invalid') or complete is None or not {0, 1, 2} <= phases.keys():
+            continue
+        if not phases[0] < phases[1] < phases[2] < complete:
+            continue
+        intervals.append(dict(label=attempt['label'], start=phases[1], end=phases[2],
+                              source='guide' if mode == 'target' else 'capture',
+                              trial=trial, recovery_end=complete))
     return intervals
 
 
@@ -264,7 +318,8 @@ def load(folder):
         info['warnings'].append('旧版记录缺少 timeline_s，无法把标签定位到回放时间轴')
         return [], info
     info['offset_s'] = offset
-    intervals = _manual_intervals(rows, clock) + _guide_intervals(rows, clock)
+    intervals = (_manual_intervals(rows, clock) + _guide_intervals(rows, clock)
+                 + _protocol_intervals(rows, clock))
     return _normalise(intervals, info, offset)
 
 
@@ -291,6 +346,9 @@ def _normalise(intervals, info, offset=0.0):
             skipped += 1
             continue
         item = dict(item, start=start, end=end)
+        if 'recovery_end' in item:
+            recovery = float(item['recovery_end']) - offset
+            item['recovery_end'] = min(recovery, float(total)) if total else recovery
         clean.append(item)
     clean.sort(key=lambda item: (item['start'], item['end'], item['label']))
     info['skipped'] += skipped

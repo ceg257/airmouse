@@ -7,6 +7,7 @@ from PySide6 import QtCore, QtGui, QtWidgets as W
 import pyqtgraph as pg
 from wave_core import Engine, NAMES
 from guided_capture import Guide
+from capture_protocol import MANUAL_LABELS, describe
 import replay_labels
 ROOT=Path(__file__).resolve().parent
 COLORS=['#48d9ba','#6aafff','#eac267','#df8bbb','#ac9cef','#8bd39b','#ff9982','#6ed5e9','#d9ce8e']
@@ -56,8 +57,9 @@ class Window(W.QMainWindow):
         self.badge=W.QLabel('准备连接'); header.addWidget(self.badge); layout.addLayout(header)
         hint=W.QLabel('打开即等待开发板  ·  接收、绘图与文件保存独立运行'); hint.setStyleSheet('color:#8fa5bf'); layout.addWidget(hint)
         tools=W.QHBoxLayout(); self.record=W.QPushButton('● 开始保存'); self.record.setObjectName('record'); self.record.clicked.connect(self.toggle_record); tools.addWidget(self.record)
-        self.label=W.QComboBox(); self.label.setEditable(True); self.label.addItems(['rest','index_click','middle_click','pinch','clutch_thumb_ring','clutch_three_open','free']); tools.addWidget(self.label)
-        self.mark=W.QPushButton('标记动作  F5'); self.mark.clicked.connect(self.toggle_mark); tools.addWidget(self.mark)
+        self.label=W.QComboBox(); self.label.setEditable(True); self.label.addItems(['rest','index_click','middle_click','pinch','clutch_thumb_ring','clutch_three_open','free',*MANUAL_LABELS]); tools.addWidget(self.label)
+        self.label.setToolTip('选择事件类型，再用 F5 标记区间起止')
+        self.mark=W.QPushButton('标记事件  F5'); self.mark.clicked.connect(self.toggle_mark); tools.addWidget(self.mark)
         self.freeze=W.QPushButton('暂停显示'); self.freeze.setCheckable(True); self.freeze.toggled.connect(lambda v:self.freeze.setText('继续显示' if v else '暂停显示')); tools.addWidget(self.freeze); tools.addStretch()
         self.more=W.QPushButton('设置与文件 ▾'); menu=W.QMenu(self)
         menu.addAction('连接与保存设置…',self.settings); menu.addAction('打开数据目录',self.open_folder)
@@ -101,7 +103,11 @@ class Window(W.QMainWindow):
         self.label_plot.setMenuEnabled(False); self.label_plot.setMouseEnabled(x=False,y=False); self.label_plot.hideButtons()
         self.label_plot.hideAxis('left'); self.label_plot.hideAxis('bottom'); self.label_plot.setYRange(0,1,padding=0)
         self._label_regions=[]; self._label_texts=[]
+        self._recovery_lines=[]
         for _ in range(MAX_LABEL_SPANS):
+            recovery=pg.PlotCurveItem(pen=pg.mkPen('#8394aa',width=2,style=QtCore.Qt.DotLine))
+            recovery.setZValue(4); recovery.hide(); self.label_plot.addItem(recovery)
+            self._recovery_lines.append(recovery)
             region=pg.LinearRegionItem(values=(0,0),orientation='vertical',brush=pg.mkBrush(255,255,255,20),pen=pg.mkPen('#ffffff'),movable=False)
             region.setZValue(5); region.hide(); region._label_index=None
             region.sigRegionChangeFinished.connect(lambda r=region:self._on_region_finished(r))
@@ -161,12 +167,18 @@ class Window(W.QMainWindow):
             self.table.setRowCount(len(self.labels))
             for row,item in enumerate(self.labels):
                 color=QtGui.QColor(replay_labels.color_for(item['label']))
-                source={'manual':'手打','guide':'引导'}.get(item.get('source'),'编辑')
+                source={'manual':'手打','guide':'目标提示','capture':'补采提示'}.get(item.get('source'),'编辑')
                 values=[str(row+1),f"{item['start']:.2f}",f"{item['end']:.2f}",f"{item['end']-item['start']:.2f}",item['label'],source]
                 for column,text in enumerate(values):
                     cell=self.table.item(row,column)
                     if cell is None: cell=W.QTableWidgetItem(); self.table.setItem(row,column,cell)
                     cell.setText(text)
+                    note=describe(item['label'])
+                    if item.get('source') in {'guide','capture'}:
+                        note+='。色块表示屏幕提示窗口。'
+                        if 'recovery_end' in item:
+                            note+=f" 同一试次回位结束于 {item['recovery_end']:.2f}s。"
+                    cell.setToolTip(note)
                     flags=QtCore.Qt.ItemIsEnabled|QtCore.Qt.ItemIsSelectable
                     if column==4: flags|=QtCore.Qt.ItemIsEditable
                     cell.setFlags(flags)
@@ -176,18 +188,28 @@ class Window(W.QMainWindow):
     def _update_label_header(self):
         if not self.label_info:
             self.label_title.setText('动作标签'); self.label_hint.setText(''); return
-        truth='events.edited.csv（编辑后真值）' if self.label_info.get('edited') else 'events.csv（原始）'
+        truth='events.edited.csv（编辑标注）' if self.label_info.get('edited') else 'events.csv（原始提示与手打）'
         self.label_title.setText(f"动作标签 {len(self.labels)} 段 · {truth}"+(' · 未保存*' if self._label_dirty else ''))
         counts={}
         for item in self.labels: counts[item['label']]=counts.get(item['label'],0)+1
         parts='  '.join(f'{name}×{count}' for name,count in sorted(counts.items()))
-        self.label_hint.setText(('类别：'+parts+'   ' if parts else '')+'来源：手打=events start/end；引导=guide JSON phase 1')
+        self.label_hint.setText('橙：干扰 · 青：静息 · 紫：背景 · 灰色点线：同一目标的回位提示'
+                                +('  '+parts if parts else ''))
     def _sync_labels(self,end,span,force=False):
         if not self.labelbar.isVisible(): return
         if self._label_static and not force: return
         visible=[]
         for index,item in enumerate(self.labels):
             if item['end']>end-span-.001 and item['start']<end+.001: visible.append((index,item))
+        recoveries=[(item['end']-end,item['recovery_end']-end) for item in self.labels
+                    if item.get('source')=='guide' and 'recovery_end' in item
+                    and item['end']<end and item['recovery_end']>end-span]
+        for slot,line in enumerate(self._recovery_lines):
+            if slot<len(recoveries) and not self._label_static:
+                start,stop=recoveries[slot]
+                line.setData([max(start,-span),min(stop,0.)],[.19,.19]); line.show()
+            else:
+                line.hide()
         self._syncing_labels=True
         try:
             for slot,region in enumerate(self._label_regions):
@@ -522,7 +544,7 @@ class Window(W.QMainWindow):
                 saving=any(w.thread.is_alive() for w in e.writers) and not rec
                 self.record.setText('■ 结束并保存' if rec else '正在落盘…' if saving else '● 开始保存')
                 self.record.setEnabled(bool(rec) or (not saving and e.source!='REPLAY' and e.connected and age<2))
-                self.mark.setEnabled(bool(rec)); self.mark.setText('结束动作  F5' if e.label else '标记动作  F5'); self.label.setEnabled(not bool(e.label))
+                self.mark.setEnabled(bool(rec) and not self.guide.active); self.mark.setText('结束事件  F5' if e.label else '标记事件  F5'); self.label.setEnabled(not bool(e.label) and not self.guide.active)
                 problem=e.record_fault or next((w.error for w in e.writers if w.error),None)
                 if now<self._flash_until: self.footer.setText(self._flash_text)
                 elif problem: self.footer.setText('保存错误（记录不完整）：'+problem)
