@@ -111,6 +111,12 @@ def _emg_time_columns(folder):
     return None, None
 
 
+def timeline_origin(folder):
+    """timeline_s of the first EMG row: the 0 of events.edited.csv / replay clock."""
+    offset, _ = _emg_time_columns(folder)
+    return offset
+
+
 class _HostClock:
     """Maps event host_monotonic_ns -> stored timeline_s for old events.csv rows."""
 

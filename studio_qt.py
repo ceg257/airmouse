@@ -167,7 +167,7 @@ class Window(W.QMainWindow):
             self.table.setRowCount(len(self.labels))
             for row,item in enumerate(self.labels):
                 color=QtGui.QColor(replay_labels.color_for(item['label']))
-                source={'manual':'手打','guide':'目标提示','capture':'补采提示'}.get(item.get('source'),'编辑')
+                source={'manual':'手打','guide':'目标提示','capture':'补采提示','key':'按键'}.get(item.get('source'),'编辑')
                 values=[str(row+1),f"{item['start']:.2f}",f"{item['end']:.2f}",f"{item['end']-item['start']:.2f}",item['label'],source]
                 for column,text in enumerate(values):
                     cell=self.table.item(row,column)
@@ -178,6 +178,8 @@ class Window(W.QMainWindow):
                         note+='。色块表示屏幕提示窗口。'
                         if 'recovery_end' in item:
                             note+=f" 同一试次回位结束于 {item['recovery_end']:.2f}s。"
+                    elif item.get('source') == 'key':
+                        note+='。区间来自采集时的空格键按下/松开（最终标签）。'
                     cell.setToolTip(note)
                     flags=QtCore.Qt.ItemIsEnabled|QtCore.Qt.ItemIsSelectable
                     if column==4: flags|=QtCore.Qt.ItemIsEditable

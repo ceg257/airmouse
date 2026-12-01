@@ -4,6 +4,8 @@ from argparse import Namespace
 from PySide6.QtWidgets import QApplication, QMessageBox
 from studio_qt import Window
 QMessageBox.warning=lambda *args: print(args[2],flush=True)
+# R2 asks whether to fine-tune after 'completed'; answer "no" so the smoke stays non-interactive.
+QMessageBox.question=lambda *args,**kwargs: QMessageBox.StandardButton.No
 app=QApplication([]); w=Window(Namespace(port=0,replay=None,demo=True)); w.config['output']=str(__import__('pathlib').Path('test_artifacts/guide').resolve()); w.show()
 def pump(s):
  end=time.monotonic()+s
@@ -17,6 +19,7 @@ pump(.2); rows=list(csv.DictReader(open(g.rec.path/'events.csv',encoding='utf-8'
 assert any(r['event']=='guide_cue_painted' for r in rows)
 assert any(r['event']=='guide_trial_invalid' for r in rows)
 assert any(r['event']=='guide_session_end' and json.loads(r['label'])['reason']=='completed' for r in rows)
+assert not (g.rec.path/'events.edited.csv').exists(), 'no key pairs -> no edited labels'
 assert json.load(open(g.rec.path/'metadata.json'))['samples']['16']>0
 w.close(); pump(.4)
 print('PASS cue timing, pause/retry, completion, raw data, close')

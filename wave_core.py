@@ -16,6 +16,11 @@ NAMES = {16: [f'CH{i}' for i in range(1, 10)],
          17: ['ACCX', 'ACCY', 'ACCZ', 'GYROX', 'GYROY', 'GYROZ']}
 LOG = logging.getLogger('wave')
 
+def safe_subject(value):
+    """Filename-safe subject label: drop whitespace and ``/ \\ : * ? " < > |``."""
+    return ''.join(ch for ch in str(value or '') if not ch.isspace() and ch not in '/\\:*?"<>|')
+
+
 class Parser:
     def __init__(self):
         self.buf = bytearray(); self.bad = 0
@@ -182,8 +187,23 @@ class Engine:
             if self.recorder: return
             if not self.connected or time.monotonic()-self.last_receive>2: raise ValueError('尚未收到实时数据，不能开始保存')
             if any(w.thread.is_alive() for w in self.writers): raise ValueError('上一段仍在保存，请稍候')
-            folder=Path(root)/datetime.now().strftime('%Y%m%d_%H%M%S_%f')
-            rec=Recorder(folder,dict(source=self.source,subject_wear=subject,rates_hz={str(k):v for k,v in self.rates.items()},units='raw int16',created_unix_ns=time.time_ns()))
+            stamp=datetime.now()
+            name=stamp.strftime('%Y%m%d_%H%M%S_%f')
+            label=safe_subject(subject)
+            base=(label+'_'+name) if label else name
+            folder=None; rec=None
+            for attempt in range(1,100):
+                candidate=Path(root)/(base if attempt==1 else f'{base}_{attempt}')
+                if candidate.exists(): continue
+                try:
+                    rec=Recorder(candidate,dict(source=self.source,subject_wear=subject,
+                        rates_hz={str(k):v for k,v in self.rates.items()},units='raw int16',
+                        created_unix_ns=time.time_ns(),session_name=candidate.name,
+                        capture_date=stamp.strftime('%Y-%m-%d')))
+                except FileExistsError:
+                    continue
+                folder=candidate; break
+            if folder is None: raise ValueError('无法创建唯一录制目录')
             self.recorder=rec; self.writers.append(rec); self.record_fault=None; self.message('开始保存：'+str(folder)); return folder
     def end_record(self):
         with self.lock:

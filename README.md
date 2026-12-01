@@ -60,13 +60,25 @@ ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=10 -R 127.0.0.1:19002:
 - 对比窗口之间没有联动暂停或同步光标。
 - 引导记录的尾段若没有下一次绘制事件，按默认 2 秒并以总时长裁剪，需要人工复核。
 
+## 空格键起止与最终标签（2026-12-01）
+
+引导采集面板打开后，**空格键按下 = 动作开始，松开 = 动作结束**（长按自动重复忽略）。
+按键事件写入 `events.csv`：目标模式为 `guide_key_onset` / `guide_key_offset`，其他模式沿用 `capture_` 前缀；
+`label` JSON 在原字段上追加 `key="Space"`、`source="key"`、`in_execute`（是否 `phase==1`）。相位 0/2 的按键也记录，消费端只按 `phase==1` 配对。
+
+配对规则：同一 `trial/attempt` 内取**最后一次 `phase==1` onset** 与其**后第一个 offset**；缺 offset 的试次不生成区间（不用相位时间硬补）。
+`completed` / `user_stop` 结束后弹窗询问是否微调：不微调时按键结果直接写 `events.edited.csv`（`source=key`，时间为**相对首条 EMG 的秒数**，即回放时间轴）；微调则另开回放编辑窗口，点“保存标签”把结果写回为最终标签。若一个配对都没有，则询问是否进入手动标注，不写 `events.edited.csv`。
+
+记录目录名改为 `<subject>_<YYYYmmdd_HHMMSS_微秒>`（subject 去掉空白和 `/ \ : * ? " < > |`，为空时退回纯时间戳）；`metadata.json` 追加 `session_name`、`capture_date`，其余字段不变。
+
 ## 验证
 
 ```powershell
 .\.venv\Scripts\python test_guide_smoke.py
+.\.venv\Scripts\python verify_guided_keys.py
 ```
 
-模拟测试覆盖提示时间记录、暂停重做、结束及样本保存。真实设备下的同步误差、长期稳定性仍待实测。不是独立 exe 包，需按上述方式安装依赖。
+`verify_guided_keys.py` 用离屏 Qt 与模拟引擎（无需开发板）验证：空格键成对事件与自动重复忽略、`finish('completed'/'user_stop')` 写最终标签、目录命名与 metadata。`test_guide_smoke.py` 覆盖提示时间记录、暂停重做、结束及样本保存。真实设备下的同步误差、长期稳定性仍待实测。不是独立 exe 包，需按上述方式安装依赖。
 
 `demo_signal.py` 提供 `--demo` 用的模拟 IMU；`wave_core.py` 的演示模式优先导入它，找不到时回退到旧版 `engine.py`。
 `verify_wave_v3.py`、`shoot_wave_v3.py` 是本地验证与截图脚本，含本机路径，未纳入本仓库。
