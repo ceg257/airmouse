@@ -1,0 +1,19 @@
+{
+ "created_at": "2026-12-05",
+ "model": "runs/sem_hold0203/fold_hold/model.npz",
+ "decode": "C",
+ "sha256": {
+  "code\\common.py": "67d1eda03f575b4cdfd2cbb4c5989e5d6ac7e33e9266793425431cfab26cad69",
+  "code\\dataset.py": "df4c4132893697313a49fd02ce47914ae0c33838e395591930b058263e099e78",
+  "code\\evaluate.py": "dddaec7088e8a863e739bb5a1b1f08bf5efe74416a2d65e905cace826cb1ac72",
+  "code\\guided.py": "d27e81caf9caf2ba82f5488fe41c19b458dc8831970cf41a0b9171c6e41cdd4d",
+  "code\\infer_realtime.py": "d3ae2dcedb025a2525dbf7bdc6ef923dcbbaa7c6e5b592c6bb8ce9355c379b9a",
+  "code\\rk_protocol.py": "ddc9575531026400c199d1b5c04073006b01669bc138a94d47bfe99dbc32daaa",
+  "code\\run_merge.py": "93312aa36a62829121fd82d7ffd0bc761ea4f87bb6292f051c9a35e752b1abf2",
+  "code\\train.py": "370d3dcfa3ac945977445507380ea999ccc7d44056bcfb37056834faf58b9db1",
+  "config_deploy_c.json": "94a7fd40afae26623808912ed18f6399199bb5dcccaab6b0569896b37a6e7d75",
+  "model.npz": "c7fe4b14ff3ff9b0372950730b09ca981869490c6c4dd5e7050c34be7dc15d3e",
+  "README.md": "39458c1aaca28d98684f2bdf0fcd5805341e48763d6f4adc00ea859397a397b0",
+  "部署说明.md": "53fbc0a62d0ef1b144abeb6390c4cc34f976aafab366f51615ba8006cbfa00f0"
+ }
+}
