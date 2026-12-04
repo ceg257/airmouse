@@ -1,19 +1,18 @@
 """Non-blocking guided cues. Events are cue observations, NOT action truth.
 
-Space key (R1): while recording, keyPress = action start / keyRelease = action end
-are written as ``<prefix>key_onset`` / ``<prefix>key_offset`` events (prefix is
-``guide_`` for target mode, ``capture_`` otherwise).  Auto-repeat is ignored.
-The paired (phase==1) intervals become the final labels (R2):
-``events.edited.csv`` in the replay clock = seconds since the first EMG row.
+Timed cues can collect optional Space marks. Space-controlled target sessions
+save completed presses as ordinary start/end intervals in events.csv.
 """
 import json, logging, random, subprocess, sys, time
 from pathlib import Path
 from PySide6 import QtCore, QtWidgets as W
 from capture_protocol import PRESETS, describe
-import replay_labels
 
 ROOT = Path(__file__).resolve().parent
 LOG = logging.getLogger('wave')
+SPACE_HINT = ('跟屏幕做即可，空格可不按。需要打点时，在「现在做」出现后，'
+              '动作开始按下空格，动作结束松开。空格不控制倒计时。')
+SPACE_CONTROL_HINT = '准备好后，随动作按下空格，做完松开。松开后显示下一轮，没有倒计时。'
 
 class Cue(W.QLabel):
     painted = QtCore.Signal()
@@ -28,6 +27,7 @@ class Guide(W.QDialog):
     def __init__(self, owner):
         super().__init__(owner)
         self.owner=owner; self.active=False; self.rec=None; self.deadline=None; self.waiting=False
+        self.space_onset=None
         self.setWindowTitle('引导采集 · 提示时间 ≠ 动作起点'); self.resize(620,390)
         lay=W.QVBoxLayout(self)
         self.mode=W.QComboBox()
@@ -35,6 +35,13 @@ class Guide(W.QDialog):
                            ('明确静息','rest'), ('连续使用背景（无目标）','background')]:
             self.mode.addItem(title,key)
         lay.addWidget(self.mode)
+        self.timing=W.QComboBox()
+        self.timing.addItem('定时引导（目标默认 2 / 2 / 3 秒）','timed')
+        self.timing.addItem('空格控制（按下开始，松开结束）','space')
+        timing_row=W.QHBoxLayout()
+        timing_row.addWidget(W.QLabel('动作步进'))
+        timing_row.addWidget(self.timing,1)
+        lay.addLayout(timing_row)
         self.actions=W.QLineEdit()
         lay.addWidget(W.QLabel('事件代码（逗号分隔，可删减）')); lay.addWidget(self.actions)
         form=W.QFormLayout(); self.reps=W.QSpinBox(); self.reps.setRange(1,100); self.reps.setValue(5); form.addRow('每类次数',self.reps)
@@ -44,36 +51,45 @@ class Guide(W.QDialog):
         lay.addLayout(form)
         self.plan=W.QLabel(); self.plan.setWordWrap(True); lay.addWidget(self.plan)
         self.mode.currentIndexChanged.connect(self.apply_preset)
+        self.timing.currentIndexChanged.connect(self.update_plan)
         self.actions.textChanged.connect(self.update_plan)
         for field in [self.reps,*self.durations]:
             field.valueChanged.connect(self.update_plan)
         self.apply_preset()
         self.cue=Cue('开始前确认已连接，九通道波形正常'); self.cue.setWordWrap(True); self.cue.setStyleSheet('font-size:24px;padding:18px;color:#53d9c0'); lay.addWidget(self.cue)
-        self.key_hint=W.QLabel('空格键：执行提示出现后按下 = 动作开始，松开 = 动作结束'
-                               '（每次按下/松开都会记录；自动重复忽略）')
+        self.key_hint=W.QLabel(SPACE_HINT)
         self.key_hint.setWordWrap(True); self.key_hint.setStyleSheet('color:#eac267;'); lay.addWidget(self.key_hint)
-        self.status=W.QLabel('自动保存原始信号；提示仅作为待审核标签。执行提示出现后：按空格开始 / 松开结束。'); self.status.setWordWrap(True); lay.addWidget(self.status)
+        self.status=W.QLabel('引导按设置的准备、执行、回位时间自动前进。'); self.status.setWordWrap(True); lay.addWidget(self.status)
         row=W.QHBoxLayout(); lay.addLayout(row)
         self.start=W.QPushButton('开始引导'); self.pause=W.QPushButton('暂停 / 重做本轮'); self.resume=W.QPushButton('继续（从准备重来）'); self.stop=W.QPushButton('结束引导')
         for b in (self.start,self.pause,self.resume,self.stop): row.addWidget(b)
         self.start.clicked.connect(self.begin); self.pause.clicked.connect(lambda:self.suspend('manual_pause')); self.resume.clicked.connect(self.continue_trial); self.stop.clicked.connect(lambda:self.finish('user_stop'))
         self.cue.painted.connect(self.on_painted)
         self.timer=QtCore.QTimer(self); self.timer.setTimerType(QtCore.Qt.PreciseTimer); self.timer.timeout.connect(self.tick); self.timer.start(25)
-        # R1: keyboard state. key_marks = in-memory copy of every emitted key event
-        # (same timeline_s as its events.csv row) so pairing never depends on disk IO.
         self.setFocusPolicy(QtCore.Qt.StrongFocus)
-        self.key_marks=[]; self.last_emit=None; self._key_filter=False
+        self._key_filter=False
 
     def action_codes(self):
         return list(dict.fromkeys(code.strip() for code in self.actions.text().split(',') if code.strip()))
 
+    def uses_space(self):
+        return self.mode.currentData()=='target' and self.timing.currentData()=='space'
+
     def update_plan(self):
         count=len(self.action_codes())*self.reps.value()
+        self.timing.setEnabled(not self.active and self.mode.currentData()=='target')
+        for field in self.durations:
+            field.setEnabled(not self.active and not self.uses_space())
+        if self.uses_space():
+            self.plan.setText(f'{count} 次 · {SPACE_CONTROL_HINT}')
+            return
         seconds=count*sum(field.value() for field in self.durations)
         self.plan.setText(f'{count} 次 · 提示计划 {seconds // 60} 分 {seconds % 60} 秒 · '
                           '若做错或误做目标，可暂停并重做本次')
 
     def apply_preset(self):
+        if self.mode.currentData()!='target':
+            self.timing.setCurrentIndex(0)
         codes,repetitions,times=PRESETS[self.mode.currentData()]
         self.actions.setText(','.join(codes))
         self.reps.setValue(repetitions)
@@ -82,9 +98,10 @@ class Guide(W.QDialog):
         self.update_plan()
 
     def lock_fields(self,locked):
-        for field in [self.mode,self.actions,self.reps,*self.durations]:
+        for field in [self.mode,self.actions,self.reps]:
             field.setEnabled(not locked)
         self.start.setEnabled(not locked)
+        self.update_plan()
 
     def emit_event(self,kind,**extra):
         e=self.owner.engine
@@ -92,11 +109,14 @@ class Guide(W.QDialog):
             if not self.rec or e.recorder is not self.rec: return False
             payload=dict(trial=self.index+1,attempt=self.attempt,action=self.order[self.index],
                          phase=self.phase,review='unreviewed',capture_mode=self.capture_mode,**extra)
-            # Existing gesture readers only process the guide_ namespace.
-            prefix='guide_' if self.capture_mode=='target' else 'capture_'
+            if self.uses_space():
+                prefix='space_'
+            else:
+                prefix='guide_' if self.capture_mode=='target' else 'capture_'
             timeline=float(e.latest)
-            self.rec.put(('event',[time.time_ns(),time.monotonic_ns(),timeline,e.segment,json.dumps(payload,ensure_ascii=False),prefix+kind]))
-            self.last_emit=dict(event=prefix+kind,timeline_s=timeline,segment=e.segment,payload=payload)
+            # A plain-text header selects the existing manual interval reader.
+            label='space_control' if prefix=='space_' and kind=='session_start' else json.dumps(payload,ensure_ascii=False)
+            self.rec.put(('event',[time.time_ns(),time.monotonic_ns(),timeline,e.segment,label,prefix+kind]))
             return not self.rec.error
     def healthy(self):
         e=self.owner.engine
@@ -116,6 +136,11 @@ class Guide(W.QDialog):
         self._install_key_filter(); self.setFocus()
     def hideEvent(self,event):
         self._release_keys(); super().hideEvent(event)
+    def changeEvent(self,event):
+        super().changeEvent(event)
+        if (event.type()==QtCore.QEvent.Type.ActivationChange and not self.isActiveWindow()
+                and self.space_onset is not None):
+            self.suspend('space_focus_lost')
     def eventFilter(self,obj,event):
         # Application-wide fallback: focus often stays on a spin box / the main
         # window even after the dialog is shown (the dialog is not modal).
@@ -143,46 +168,49 @@ class Guide(W.QDialog):
             event.accept(); return
         super().keyReleaseEvent(event)
     def _on_space(self,pressed):
-        if not self.active: return False
-        in_execute=(self.phase==1)
+        if not self.active or self.waiting or self.capture_mode!='target': return False
+        if self.uses_space():
+            return self._record_space_interval(pressed)
+        in_execute=self.phase==1 and self.deadline is not None and time.monotonic()<self.deadline
         if not self.emit_event('key_onset' if pressed else 'key_offset',
                                key='Space',source='key',in_execute=in_execute):
             return False
-        last=self.last_emit or {}
-        self.key_marks.append(dict(kind='onset' if pressed else 'offset',
-                                   timeline_s=last.get('timeline_s'),segment=last.get('segment'),
-                                   trial=last.get('payload',{}).get('trial'),attempt=last.get('payload',{}).get('attempt'),
-                                   action=last.get('payload',{}).get('action'),phase=self.phase,
-                                   in_execute=in_execute))
-        self.status.setText(f"第 {self.index+1}/{len(self.order)} 轮 · 尝试 {self.attempt} · "
-                            f"已记录按键{'开始' if pressed else '结束'}"
-                            + ('（执行相）' if in_execute else '（非执行相，不配对）'))
+        if pressed and not in_execute:
+            self.key_hint.setText('刚才的按下只留日志。看到「现在做」后可重新按键，或直接跟随提示。')
         return True
-    def key_intervals(self):
-        """Pair the last phase==1 onset with the first offset after it, per trial/attempt.
 
-        An offset is required: a trial without one yields no interval (never
-        synthesised from the cue timing).  Times are events.csv ``timeline_s``.
-        """
-        groups={}
-        for mark in self.key_marks:
-            if mark.get('timeline_s') is None: continue
-            groups.setdefault((mark.get('segment'),mark.get('trial'),mark.get('attempt')),[]).append(mark)
-        intervals=[]
-        for marks in groups.values():
-            onset_index=None
-            for index,mark in enumerate(marks):
-                if mark['kind']=='onset' and mark.get('in_execute'): onset_index=index
-            if onset_index is None: continue
-            onset=marks[onset_index]
-            offset=next((mark for mark in marks[onset_index+1:] if mark['kind']=='offset'),None)
-            if offset is None: continue
-            start=float(onset['timeline_s']); end=float(offset['timeline_s'])
-            if end<=start: continue
-            intervals.append(dict(label=onset.get('action'),start=start,end=end,source='key',
-                                  trial=onset.get('trial'),attempt=onset.get('attempt')))
-        intervals.sort(key=lambda item: (item['start'],item['end']))
-        return intervals
+    def _record_space_interval(self,pressed):
+        engine=self.owner.engine
+        with engine.lock:
+            timeline=engine.ends.get(16)
+            if timeline is None or not self.healthy() or engine.segment!=self.trial_segment:
+                self.suspend('emg_stale_or_segment_changed')
+                return False
+            mark=[time.time_ns(),time.monotonic_ns(),timeline,engine.segment,self.order[self.index]]
+            if pressed:
+                if self.space_onset is not None: return False
+                if engine.counts[16]==self.space_initial_samples:
+                    self.status.setText('等待本轮录制的第一包肌电，收到后再按空格。')
+                    return False
+                self.space_onset=(mark+['start'],engine.emg_gaps)
+                self.cue.setText('记录中 · '+describe(self.order[self.index]))
+                self.status.setText(f'第 {self.index+1}/{len(self.order)} 轮 · 动作结束时松开空格')
+                return True
+            pending=self.space_onset
+            self.space_onset=None
+            if pending is None: return False
+            onset,emg_gaps=pending
+            if engine.emg_gaps!=emg_gaps:
+                self.suspend('emg_gap_during_space')
+                return False
+            if mark[2]-onset[2]<0.02:
+                self.set_phase(0)
+                self.status.setText('此次按键间没有足够的肌电样本，请重新做这轮。')
+                return False
+            self.rec.put(('event_pair',(onset,mark+['end'])))
+            if self.rec.error: return False
+        self.advance_trial()
+        return True
     def begin(self):
         if self.active: return
         e=self.owner.engine
@@ -203,8 +231,10 @@ class Guide(W.QDialog):
                 raise ValueError('事件代码与录制类型不匹配：'+', '.join(sorted(wrong)))
             self.order=actions*self.reps.value(); random.shuffle(self.order)
             self.times=[w.value() for w in self.durations]; self.index=0; self.attempt=1; self.phase=0
-            self.key_marks=[]; self.last_emit=None
-            e.start_record(self.owner.config['output'],self.owner.config['subject']); self.rec=e.recorder
+            self.space_onset=None
+            with e.lock:
+                e.start_record(self.owner.config['output'],self.owner.config['subject']); self.rec=e.recorder
+                self.space_initial_samples=e.counts[16]
             self.active=True; self.waiting=False
             self._install_key_filter(); self.setFocus()
             self.emit_event('session_start',order=self.order,durations=self.times,clock='host_monotonic_ns',timing='paint callback; no display/BLE latency correction')
@@ -214,16 +244,19 @@ class Guide(W.QDialog):
     def set_phase(self,phase):
         self.phase=phase; self.deadline=None; self.requested=time.monotonic_ns()
         action=self.order[self.index]
-        if self.capture_mode=='target':
-            hold=action in {'pinch','clutch_thumb_ring'}
-            execute=('捏合并保持到松开提示：' if hold else '自然点击一次：')+describe(action)
-            release='松开，回到自然姿势' if hold else '自然回位，放松'
-        else:
-            execute=describe(action)
-            release='结束本段，回到准备姿势'
-        self.cue.setText(['保持准备姿势，等执行提示：'+describe(action),execute,release][phase])
         if phase==0:
             self.trial_segment=self.owner.engine.segment
+        if self.uses_space():
+            self.cue.pending=False
+            self.cue.setText('本轮动作 · '+describe(action))
+            self.key_hint.setText(SPACE_CONTROL_HINT)
+            self.status.setText(f'第 {self.index+1}/{len(self.order)} 轮 · 准备好后按下空格')
+            return
+        self.key_hint.setText(SPACE_HINT if self.capture_mode=='target' else '跟随屏幕提示，本模式无需空格。')
+        description=describe(action)
+        self.cue.setText(['准备 · 保持当前姿势，等下一条提示：'+description,
+                          '现在做 · '+description,
+                          '结束动作，回到自然姿势'][phase])
         self.emit_event('cue_requested')
         self.cue.pending=True; self.cue.update()
     def on_painted(self):
@@ -233,11 +266,19 @@ class Guide(W.QDialog):
     def suspend(self,reason):
         if not self.active or self.waiting: return
         self.emit_event('trial_invalid',reason=reason)
+        self.space_onset=None
         self.waiting=True; self.deadline=None; self.cue.pending=False; self.cue.setText('已暂停 · 本次尝试作废')
         self.status.setText('原始数据继续保存；恢复后重新准备当前动作。')
     def continue_trial(self):
         if self.active and self.waiting and self.healthy():
             self.attempt+=1; self.waiting=False; self.set_phase(0)
+
+    def advance_trial(self):
+        self.emit_event('trial_complete')
+        if self.index+1==len(self.order):
+            self.finish('completed')
+        else:
+            self.index+=1; self.attempt=1; self.set_phase(0)
     def tick(self):
         if not self.active: return
         try:
@@ -254,10 +295,7 @@ class Guide(W.QDialog):
             if now<self.deadline: return
             if now-self.deadline>.25: self.suspend('ui_deadline_missed'); return
             if self.phase<2: self.set_phase(self.phase+1)
-            else:
-                self.emit_event('trial_complete')
-                if self.index+1==len(self.order): self.finish('completed')
-                else: self.index+=1; self.attempt=1; self.set_phase(0)
+            else: self.advance_trial()
         except Exception as exc:
             self.suspend('callback_error'); self.status.setText(str(exc))
     def finish(self,reason):
@@ -271,6 +309,7 @@ class Guide(W.QDialog):
             LOG.exception('guide session_end emit failed')
         finally:
             self.active=False; self.deadline=None; self.cue.pending=False
+            self.space_onset=None
             self._release_keys()
         path=getattr(self.rec,'path',None)
         try:
@@ -304,23 +343,6 @@ class Guide(W.QDialog):
             if app is not None: app.processEvents()
             time.sleep(.02)
         return True
-    def save_key_labels(self,folder,intervals):
-        """Write key-derived intervals to events.edited.csv in replay-clock seconds.
-
-        events.csv timeline_s is the full display clock; events.edited.csv is in
-        seconds since the first EMG row (that is what the replay window and the
-        MLP reader expect), so subtract that origin.
-        """
-        origin=replay_labels.timeline_origin(folder)
-        if origin is None:
-            raise ValueError('记录中没有 EMG timeline_s 列，无法换算标签时间')
-        shifted=[dict(label=item['label'],source='key',
-                      start=float(item['start'])-origin,end=float(item['end'])-origin)
-                 for item in intervals]
-        shifted=[item for item in shifted if item['end']>item['start']]
-        if not shifted:
-            raise ValueError('按键区间换算后为空')
-        return replay_labels.save(folder,shifted)
     def open_editor(self,folder):
         command=[sys.executable,str(ROOT/'studio_qt.py'),'--replay',str(folder)]
         try:
@@ -333,30 +355,17 @@ class Guide(W.QDialog):
         return True
     def finalize_labels(self,path):
         folder=Path(path)
+        recorder=self.rec
         if not self.wait_for_writers(self.owner.engine):
-            self.flash('写盘超时：标签已保存，但文件可能仍在落盘，请稍后检查目录',12)
-        intervals=self.key_intervals()
-        saved=False
-        if intervals:
-            try:
-                edited,backup=self.save_key_labels(folder,intervals); saved=True
-                self.status.setText(f'按键标签已写入 {edited.name} · {len(intervals)} 段'
-                                    +(f'（原 events.csv 备份 {backup.name}）' if backup else ''))
-            except Exception as exc:
-                LOG.exception('key label save failed')
-                self.flash('写入按键标签失败：'+str(exc),14)
-        if intervals:
-            answer=self.ask('记录已保存',f'记录已保存到 {folder}。是否微调动作起止？')
-            if answer==W.QMessageBox.StandardButton.Yes:
-                self.open_editor(folder)
-            elif saved:
-                self.flash(f'{len(intervals)} 段按键标签已是最终标签（events.edited.csv），保持现状',14)
-        else:
-            answer=self.ask('记录已保存',f'记录已保存到 {folder}。未采集到按键起止，是否进入手动标注？')
-            if answer==W.QMessageBox.StandardButton.Yes:
-                self.open_editor(folder)
-            else:
-                self.flash('未写 events.edited.csv；events.csv 保持原始事件，可在回放窗口手动标注',14)
+            self.flash('文件仍在落盘，请稍后打开回放',12)
+            return
+        if recorder.error:
+            self.flash('录制写入失败：'+str(recorder.error),14)
+            return
+        answer=self.ask('记录已保存',f'记录已保存到 {folder}。\n'
+                        '回放会显示已完成的引导试次和有效的空格起止。现在打开回放核对吗？')
+        if answer==W.QMessageBox.StandardButton.Yes:
+            self.open_editor(folder)
     def closeEvent(self,event):
         try: self.finish('window_closed')
         finally: self._release_keys()

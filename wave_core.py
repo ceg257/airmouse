@@ -77,6 +77,7 @@ class Recorder:
                 if item:
                     k = item[0]
                     if k == 'event': writers[k].writerow(item[1])
+                    elif k == 'event_pair': writers['event'].writerows(item[1])
                     else:
                         _, seg, stamp, hz, times, vals, unix, mono = item
                         writers[k].writerows((seg, stamp, i, stamp/1000+i/hz, float(times[i]), unix, mono, *map(int,v)) for i,v in enumerate(vals))
@@ -102,6 +103,7 @@ class Engine:
         self.status = '准备连接'; self.connected = False; self.last_receive = 0.; self.last_by_kind={16:0.,17:0.}
         self.latest = 0.; self.segment = 0; self.anchor = None; self.offset = 0.; self.prev = {}; self.ends = {}
         self.adjustments = 0; self.bad = 0; self.discontinuities = 0; self.recorder = None; self.writers = []
+        self.emg_gaps = 0
         self.events = deque(maxlen=80); self.label = None; self.record_fault = None
         # 回放定位：流式块会被裁剪，所以回放额外留一份全量历史；view_end 为 None 表示跟随最新
         self.retain = (source == 'REPLAY')
@@ -135,7 +137,9 @@ class Engine:
             begin=max(nominal,minimum)
             if begin>nominal+1e-8: self.adjustments+=1
             gap=old is None or nominal-self.ends.get(kind,nominal)>max(.1,3*len(values)/hz)
-            if old is not None and gap: self.discontinuities+=1
+            if old is not None and gap:
+                self.discontinuities+=1
+                if kind == 16: self.emg_gaps+=1
             times=begin+np.arange(len(values))/hz
             self.prev[kind]=stamp; self.ends[kind]=float(times[-1]); self.latest=max(self.latest,float(times[-1]))
             self.blocks[kind].append((times, values, self.segment, gap))

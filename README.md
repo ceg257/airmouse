@@ -40,7 +40,7 @@ ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=10 -R 127.0.0.1:19002:
 回放已打开的记录时：
 
 - **显示动作标签**：顶部色块条给出每个区间的类别与时间，各通道路径上画对应颜色的边界虚线，下方清单列出全部区间。
-  手打标签读 `events.csv` 的 `label`/`start`/`end`；引导采集的记录取 `phase=1`（执行相）作为动作区间，准备相与放松相不生成动作标签。
+  手打标签读 `events.csv` 的 `label`/`start`/`end`。引导记录按采集模式读取已完成试次的执行相或空格起止。
 - **编辑标签**：勾选“编辑标签”后可拖动色块边界或整段平移、双击清单里的类别改名、从空白处新建区间、删除选中行。
   保存时先把原 `events.csv` 备份为 `events.csv.bak_<时间戳>`，改动写入同目录的 `events.edited.csv`，**原 `events.csv` 不改**；
   再次打开该记录时优先读取 `events.edited.csv`。要撤销编辑，移走编辑文件即可回到原始事件。
@@ -58,16 +58,14 @@ ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=10 -R 127.0.0.1:19002:
 - 编辑后未保存就关闭窗口或切换记录**没有确认提示**，请先按 Ctrl+S。
 - 多个窗口同时编辑同一记录没有冲突保护。
 - 对比窗口之间没有联动暂停或同步光标。
-- 引导记录的尾段若没有下一次绘制事件，按默认 2 秒并以总时长裁剪，需要人工复核。
+- 定时引导的末段缺少下一次绘制事件时，回放按默认 2 秒并以总时长裁剪，需要人工复核。
 
-## 空格键起止与最终标签（2026-12-01）
+## 目标手势的两种采集方式
 
-引导采集面板打开后，**空格键按下 = 动作开始，松开 = 动作结束**（长按自动重复忽略）。
-按键事件写入 `events.csv`：目标模式为 `guide_key_onset` / `guide_key_offset`，其他模式沿用 `capture_` 前缀；
-`label` JSON 在原字段上追加 `key="Space"`、`source="key"`、`in_execute`（是否 `phase==1`）。相位 0/2 的按键也记录，消费端只按 `phase==1` 配对。
+- **空格控制**。屏幕提示当前动作。准备好以后，在动作开始时按下空格，在动作结束时松开。程序记录这一对起止，随后提示下一个动作。自行留出准备和放松时间。暂停会废弃未完成的尝试，继续后可重做。
+- **定时引导（默认）**。跟随准备、执行、放松提示，默认分别为 2、2、3 秒。空格是可选的起止标记，倒计时照常推进。回放时用有效按键对细化所在的已完成试次，其余已完成试次按执行相显示。
 
-配对规则：同一 `trial/attempt` 内取**最后一次 `phase==1` onset** 与其**后第一个 offset**；缺 offset 的试次不生成区间（不用相位时间硬补）。
-`completed` / `user_stop` 结束后弹窗询问是否微调：不微调时按键结果直接写 `events.edited.csv`（`source=key`，时间为**相对首条 EMG 的秒数**，即回放时间轴）；微调则另开回放编辑窗口，点“保存标签”把结果写回为最终标签。若一个配对都没有，则询问是否进入手动标注，不写 `events.edited.csv`。
+空格控制的有效区间作为 `start` / `end` 写入 `events.csv`，同一文件含有 `space_session_start` 事件。定时引导把空格记为 `guide_key_onset` / `guide_key_offset`。其他采集模式沿用 `capture_` 前缀。两种模式均忽略长按自动重复。录制结束后可打开回放核对，点击“保存标签”才写入 `events.edited.csv`。
 
 记录目录名改为 `<subject>_<YYYYmmdd_HHMMSS_微秒>`（subject 去掉空白和 `/ \ : * ? " < > |`，为空时退回纯时间戳）；`metadata.json` 追加 `session_name`、`capture_date`，其余字段不变。
 
@@ -76,9 +74,10 @@ ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=10 -R 127.0.0.1:19002:
 ```powershell
 .\.venv\Scripts\python test_guide_smoke.py
 .\.venv\Scripts\python verify_guided_keys.py
+.\.venv\Scripts\python -m unittest test_guide_space
 ```
 
-`verify_guided_keys.py` 用离屏 Qt 与模拟引擎（无需开发板）验证：空格键成对事件与自动重复忽略、`finish('completed'/'user_stop')` 写最终标签、目录命名与 metadata。`test_guide_smoke.py` 覆盖提示时间记录、暂停重做、结束及样本保存。真实设备下的同步误差、长期稳定性仍待实测。不是独立 exe 包，需按上述方式安装依赖。
+`verify_guided_keys.py` 用离屏 Qt 与模拟引擎验证定时引导、空格键重复过滤、回放及主动保存、目录命名与 metadata。`test_guide_smoke.py` 覆盖提示时间记录、暂停重做、结束及样本保存。`test_guide_space.py` 覆盖空格控制、断流保护和回放边界。真实设备下的同步误差与长期稳定性仍待实测。按上述方式安装依赖后可运行。
 
 `demo_signal.py` 提供 `--demo` 用的模拟 IMU；`wave_core.py` 的演示模式优先导入它，找不到时回退到旧版 `engine.py`。
 `verify_wave_v3.py`、`shoot_wave_v3.py` 是本地验证与截图脚本，含本机路径，未纳入本仓库。

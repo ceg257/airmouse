@@ -179,7 +179,7 @@ class Window(W.QMainWindow):
                         if 'recovery_end' in item:
                             note+=f" 同一试次回位结束于 {item['recovery_end']:.2f}s。"
                     elif item.get('source') == 'key':
-                        note+='。区间来自采集时的空格键按下/松开（最终标签）。'
+                        note+='。区间来自采集时的空格键按下/松开，可对照波形复核。'
                     cell.setToolTip(note)
                     flags=QtCore.Qt.ItemIsEnabled|QtCore.Qt.ItemIsSelectable
                     if column==4: flags|=QtCore.Qt.ItemIsEditable
@@ -190,7 +190,7 @@ class Window(W.QMainWindow):
     def _update_label_header(self):
         if not self.label_info:
             self.label_title.setText('动作标签'); self.label_hint.setText(''); return
-        truth='events.edited.csv（编辑标注）' if self.label_info.get('edited') else 'events.csv（原始提示与手打）'
+        truth='events.edited.csv（编辑标注）' if self.label_info.get('edited') else 'events.csv（提示、按键或手打）'
         self.label_title.setText(f"动作标签 {len(self.labels)} 段 · {truth}"+(' · 未保存*' if self._label_dirty else ''))
         counts={}
         for item in self.labels: counts[item['label']]=counts.get(item['label'],0)+1

@@ -1,17 +1,5 @@
-"""Verification for R1/R2/R3: space-key action marks, final labels, session naming.
-
-Offscreen end-to-end drive of the real Wave Studio demo engine (no board needed):
-
-  R1  space press/release -> guide_key_onset/offset events (auto-repeat ignored)
-  R2  finish('completed') + "no fine-tune" -> events.edited.csv with source=key,
-      times = event timeline_s minus the first EMG row (replay-clock seconds)
-  R3  folder = <subject>_<YYYYmmdd_HHMMSS_%f>, metadata.session_name/capture_date
-
-Run from Windows采集工具:
-
-    .venv-wave\\Scripts\\python.exe test_artifacts\\verify_guided_keys.py
-"""
-import csv, json, os, re, shutil, sys, time
+"""Exercise timed capture, replay label saving, and session naming with demo data."""
+import csv, json, os, re, sys, tempfile, time
 from argparse import Namespace
 from pathlib import Path
 
@@ -30,10 +18,8 @@ from studio_qt import Window
 from wave_core import Engine
 
 ARTIFACTS = ROOT / 'test_artifacts'
-for old in ARTIFACTS.glob('verify_guided_keys_*'):
-    shutil.rmtree(old, ignore_errors=True)
-WORK = ARTIFACTS / ('verify_guided_keys_' + time.strftime('%Y%m%d_%H%M%S'))
-WORK.mkdir(parents=True, exist_ok=True)
+ARTIFACTS.mkdir(parents=True, exist_ok=True)
+WORK = Path(tempfile.mkdtemp(prefix='verify_guided_keys_', dir=ARTIFACTS))
 os.environ['WAVE_STUDIO_SETTINGS'] = str(WORK / 'settings.json')
 
 app = QApplication([])
@@ -91,7 +77,7 @@ QMessageBox.question = fake_question
 guided_capture.subprocess.Popen = fake_popen
 
 # =====================================================================
-# R1 + R2: one trial, space in phase 0/1/2, second phase-1 pair wins
+# Timed trial with key presses in all three phases
 # =====================================================================
 w = Window(Namespace(port=0, demo=True, replay=None))
 w.show()
@@ -110,28 +96,25 @@ check('guide recording started', g.active and g.rec is not None, g.rec.path)
 check('key hint visible', '空格' in g.key_hint.text(), g.key_hint.text())
 check('phase 0 painted/deadline set', wait_for(lambda: g.deadline is not None, 3), g.phase)
 
-send_space(g, True); pump(.05); send_space(g, False); pump(.05)          # phase 0 pair (recorded, not paired)
-check('phase 0 reached and its keys recorded', g.phase == 0 and len(g.key_marks) == 2, len(g.key_marks))
+send_space(g, True); pump(.05); send_space(g, False)
+check('phase 0 continues after space', g.phase == 0, g.phase)
 
-check('phase 1 reached', wait_for(lambda: g.phase == 1, 4), g.phase)
-send_space(g, True); pump(.1)                                            # first phase-1 onset
-send_space(g, True, autorep=True); pump(.1)                              # auto-repeat: ignored
-send_space(g, False, autorep=True); pump(.05)                            # auto-repeat release: ignored
-send_space(g.actions, False); pump(.2)                                   # focus escaped: event-filter path
-send_space(g, True); pump(.3)                                            # last phase-1 onset (wins)
-send_space(g, False); pump(.1)                                           # first offset after it
-check('auto-repeat ignored (6 real marks)', len(g.key_marks) == 6, [m['kind'] for m in g.key_marks])
+check('phase 1 painted', wait_for(lambda: g.phase == 1 and g.deadline is not None, 4), g.phase)
+send_space(g, True); pump(.1)
+send_space(g, True, autorep=True); pump(.1)
+send_space(g, False, autorep=True); pump(.05)
+send_space(g.actions, False)  # Exercise the event filter with another widget as receiver.
+check('phase 1 continues after space', g.phase == 1, g.phase)
 
-check('phase 2 reached', wait_for(lambda: g.phase == 2, 4), g.phase)
-send_space(g, True); pump(.05); send_space(g, False); pump(.05)           # phase 2 pair (recorded, not paired)
-check('phase 2 keys recorded too', len(g.key_marks) == 8, len(g.key_marks))
+check('phase 2 painted', wait_for(lambda: g.phase == 2 and g.deadline is not None, 4), g.phase)
+send_space(g, True); pump(.05); send_space(g, False)
 
 check('recording completes', wait_for(lambda: not g.active, 10), (g.phase, g.rec.path))
 pump(.4)
 folder = Path(g.rec.path)
-check('edited labels written on the "no fine-tune" path', (folder / 'events.edited.csv').exists(), folder.name)
-check('micro-tune question asked with folder path',
-      any('是否微调动作起止' in text for _, text in prompts) and any(str(folder.name) in text for _, text in prompts),
+check('recording does not write edited labels', not (folder / 'events.edited.csv').exists(), folder.name)
+check('replay offered with folder path',
+      any('现在打开回放核对吗？' in msg and folder.name in msg for _, msg in prompts),
       [text[:40] for _, text in prompts])
 check('no editor window spawned when answering No', not spawns, spawns)
 
@@ -140,7 +123,8 @@ check('events.csv schema unchanged',
       list(rows[0].keys()) == ['host_unix_ns', 'host_monotonic_ns', 'timeline_s', 'segment', 'label', 'event'],
       list(rows[0].keys()))
 key_rows = [r for r in rows if r['event'] in ('guide_key_onset', 'guide_key_offset')]
-check('key events written in pairs', len(key_rows) == 8, len(key_rows))
+check('three key pairs recorded, auto-repeat ignored',
+      [r['event'] for r in key_rows] == ['guide_key_onset', 'guide_key_offset'] * 3, len(key_rows))
 payloads = [json.loads(r['label']) for r in key_rows]
 check('key payload has trial/attempt/action/key/source/in_execute',
       all({'trial', 'attempt', 'action', 'key', 'source', 'in_execute'} <= set(p) for p in payloads))
@@ -148,40 +132,30 @@ check('key payload says Space / key', all(p['key'] == 'Space' and p['source'] ==
 check('in_execute mirrors phase==1',
       all(bool(p['in_execute']) == (p['phase'] == 1) for p in payloads),
       [(p['phase'], p['in_execute']) for p in payloads])
-execute_onsets = [r for r in key_rows if r['event'] == 'guide_key_onset' and json.loads(r['label'])['in_execute']]
-check('two phase-1 onsets recorded', len(execute_onsets) == 2, len(execute_onsets))
+check('key pairs belong to the three phases', [p['phase'] for p in payloads] == [0, 0, 1, 1, 2, 2])
 
-edited_rows = list(csv.DictReader((folder / 'events.edited.csv').open(encoding='utf-8', newline='')))
-check('events.edited.csv fields match replay_labels.save', list(edited_rows[0].keys()) == replay_labels.EDIT_FIELDS, list(edited_rows[0].keys()))
-check('exactly one final interval', len(edited_rows) == 1, len(edited_rows))
 origin = replay_labels.timeline_origin(folder)
-onset_row = execute_onsets[-1]                       # the LAST phase-1 onset wins
-onset_pos = key_rows.index(onset_row)
-offset_row = next(r for r in key_rows[onset_pos + 1:] if r['event'] == 'guide_key_offset')
-first_start = float(execute_onsets[0]['timeline_s']) - origin
-expected_start = float(onset_row['timeline_s']) - origin
-expected_end = float(offset_row['timeline_s']) - origin
-interval = edited_rows[0]
-check('last phase-1 onset is the one paired (not the first)',
-      abs(float(interval['start_timeline_s']) - expected_start) < 1e-4
-      and abs(float(interval['start_timeline_s']) - first_start) > 1e-3,
-      (interval['start_timeline_s'], expected_start, first_start))
-check('final label is the trial action', interval['label'] == 'pinch', interval['label'])
-check('final label source=key', interval['source'] == 'key', interval['source'])
-check('final interval uses key timeline_s in replay clock',
-      abs(float(interval['start_timeline_s']) - expected_start) < 1e-4 and
-      abs(float(interval['end_timeline_s']) - expected_end) < 1e-4,
-      (interval['start_timeline_s'], interval['end_timeline_s'], expected_start, expected_end))
-check('final interval is non-empty', float(interval['end_timeline_s']) > float(interval['start_timeline_s']))
-backups = sorted(folder.glob('events.csv.bak_*'))
-check('events.csv backed up, original schema untouched', len(backups) == 1 and backups[0].read_bytes() == (folder / 'events.csv').read_bytes(),
-      [b.name for b in backups])
-
+expected_start = float(key_rows[2]['timeline_s']) - origin
+expected_end = float(key_rows[3]['timeline_s']) - origin
 loaded, info = replay_labels.load(folder)
-check('replay reader treats edited as truth', info.get('truth') == 'events.edited.csv' and info.get('edited'))
-check('replay reader sees one key interval',
+check('replay starts from original events', info.get('truth') == 'events.csv' and not info.get('edited'))
+check('only the execution-phase pair refines the trial interval',
       len(loaded) == 1 and loaded[0]['label'] == 'pinch' and loaded[0]['source'] == 'key'
-      and abs(loaded[0]['start'] - expected_start) < 1e-3, loaded)
+      and abs(loaded[0]['start'] - expected_start) < 1e-4
+      and abs(loaded[0]['end'] - expected_end) < 1e-4, loaded)
+
+original = (folder / 'events.csv').read_bytes()
+edited, backup = replay_labels.save(folder, loaded)
+check('explicit save backs up and preserves the raw events', backup.read_bytes() == original
+      and (folder / 'events.csv').read_bytes() == original)
+with edited.open(encoding='utf-8', newline='') as handle:
+    reader = csv.DictReader(handle)
+    check('edited event fields', reader.fieldnames == replay_labels.EDIT_FIELDS, reader.fieldnames)
+    check('one saved interval', len(list(reader)) == 1)
+saved, info = replay_labels.load(folder)
+check('replay prefers the explicit edit', info.get('truth') == 'events.edited.csv' and info.get('edited')
+      and len(saved) == 1 and saved[0]['source'] == 'key'
+      and abs(saved[0]['start'] - expected_start) < 1e-4, saved)
 
 names = {r['event'] for r in rows}
 check('existing guide events preserved',
@@ -200,22 +174,25 @@ check('metadata old fields unchanged',
       and meta.get('rates_hz') == {'16': 500, '17': 200} and meta.get('units') == 'raw int16' and meta.get('complete'))
 check('folder under configured output', folder.parent == Path(w.config['output']), folder.parent)
 
-# ---------- R2 also fires for reason='user_stop' ----------
+# ---------- Stopping during a trial leaves no label for that attempt ----------
 prompts.clear()
 for field in g.durations:
     field.setValue(1)
 g.begin()
-ok = wait_for(lambda: g.phase == 1, 6)
+ok = wait_for(lambda: g.phase == 1 and g.deadline is not None, 6)
 if not ok and g.active and g.waiting:      # rare: paint deadline missed under load -> retry cue
-    g.continue_trial(); ok = wait_for(lambda: g.phase == 1, 6)
+    g.continue_trial(); ok = wait_for(lambda: g.phase == 1 and g.deadline is not None, 6)
 check('second session started', g.active and ok,
-      (g.active, g.waiting, g.phase, g.deadline, g.owner.engine.recorder is g.rec, len(g.key_marks), g.owner.engine.segment, getattr(g, 'trial_segment', None), g.owner.engine.status))
+      (g.active, g.waiting, g.phase, g.deadline, g.owner.engine.recorder is g.rec, g.owner.engine.status))
 send_space(g, True); pump(.2); send_space(g, False); pump(.1)
 g.finish('user_stop')
 pump(.3)
 folder2 = Path(g.rec.path)
-check('user_stop writes key labels too', folder2 != folder and (folder2 / 'events.edited.csv').exists(), folder2.name)
-check('user_stop asks the micro-tune question', any('是否微调动作起止' in text for _, text in prompts), prompts)
+check('user_stop keeps original events without writing edits', folder2 != folder
+      and (folder2 / 'events.csv').exists() and not (folder2 / 'events.edited.csv').exists(), folder2.name)
+check('user_stop offers replay', any('现在打开回放核对吗？' in text for _, text in prompts), prompts)
+partial, _ = replay_labels.load(folder2)
+check('stopped attempt yields no replay interval', not partial, partial)
 rows2 = list(csv.DictReader((folder2 / 'events.csv').open(encoding='utf-8', newline='')))
 check('user_stop keeps session_end and marks trial invalid',
       any(r['event'] == 'guide_session_end' and json.loads(r['label'])['reason'] == 'user_stop' for r in rows2)

@@ -9,6 +9,8 @@ Two sources are supported (both live in a recording folder next to emg.csv):
    ``trial/attempt/action/phase``; the execution phase is ``phase == 1``.  The
    interval is inferred from two adjacent ``guide_cue_painted`` rows: the
    phase-1 paint is the start, the next paint (normally phase 2) is the end.
+   For completed target attempts, one valid Space pair can refine the
+   displayed interval. Attempts without a pair keep their cue interval.
 
 Time base: events.csv ``timeline_s`` is the *original* display clock of the
 session (it can start at e.g. 478.76 s).  The replay engine rebuilds its own
@@ -167,22 +169,29 @@ def _row_time(row, clock):
 def _manual_intervals(rows, clock):
     intervals = []
     open_mark = None
+    open_segment = None
+    source = 'key' if rows and rows[0].get('event') == 'space_session_start' else 'manual'
     for row in rows:
         if _json_label(row.get('label')):
             continue
         event = (row.get('event') or '').strip()
         label = (row.get('label') or '').strip() or 'unlabeled'
         if event == 'start':
-            if open_mark:  # a previous start without end: close conservatively
+            if open_mark and source == 'manual':  # old open F5 mark
                 open_mark['end'] = _row_time(row, clock) or open_mark['start']
                 intervals.append(open_mark)
-            open_mark = dict(label=label, start=_row_time(row, clock), source='manual')
+            open_mark = dict(label=label, start=_row_time(row, clock), source=source)
+            open_segment = row.get('segment')
         elif event in MANUAL_CLOSE and open_mark:
+            if source == 'key' and (event != 'end' or label != open_mark['label']
+                                    or row.get('segment') != open_segment):
+                open_mark = None
+                continue
             end = _row_time(row, clock)
             open_mark['end'] = end if end is not None else open_mark['start']
             intervals.append(open_mark)
             open_mark = None
-    if open_mark:
+    if open_mark and source == 'manual':
         open_mark['end'] = open_mark['start']  # closed later by caller using total duration
         open_mark['open'] = True
         intervals.append(open_mark)
@@ -240,13 +249,14 @@ def _protocol_intervals(rows, clock):
         mode = payload['capture_mode']
         prefix = 'guide_' if mode == 'target' else 'capture_'
         event = row.get('event') or ''
-        if event not in {prefix + 'cue_painted', prefix + 'trial_complete', prefix + 'trial_invalid'}:
+        if event not in {prefix + 'cue_painted', prefix + 'trial_complete', prefix + 'trial_invalid',
+                         'guide_key_onset', 'guide_key_offset'}:
             continue
         key = (row.get('segment'), mode, payload.get('trial'), payload.get('attempt'))
         label = payload.get('action')
         if not isinstance(label, str) or not label:
             continue
-        attempt = attempts.setdefault(key, {'phases': {}, 'label': label})
+        attempt = attempts.setdefault(key, {'phases': {}, 'label': label, 'key_marks': []})
         when = _row_time(row, clock)
         if when is None:
             continue
@@ -254,8 +264,10 @@ def _protocol_intervals(rows, clock):
             attempt['phases'][payload.get('phase')] = when
         elif event == prefix + 'trial_invalid':
             attempt['invalid'] = True
-        else:
+        elif event == prefix + 'trial_complete':
             attempt['complete'] = when
+        elif mode == 'target':
+            attempt['key_marks'].append((event, when, payload.get('in_execute') is True))
     intervals = []
     for (_, mode, trial, _), attempt in attempts.items():
         phases, complete = attempt['phases'], attempt.get('complete')
@@ -263,9 +275,18 @@ def _protocol_intervals(rows, clock):
             continue
         if not phases[0] < phases[1] < phases[2] < complete:
             continue
-        intervals.append(dict(label=attempt['label'], start=phases[1], end=phases[2],
-                              source='guide' if mode == 'target' else 'capture',
-                              trial=trial, recovery_end=complete))
+        start, end = phases[1], phases[2]
+        source = 'guide' if mode == 'target' else 'capture'
+        onsets = [t for event, t, in_execute in attempt['key_marks']
+                  if event == 'guide_key_onset' and in_execute and start <= t < end]
+        if len(onsets) == 1:
+            onset = onsets[0]
+            offset = next((t for event, t, _ in attempt['key_marks']
+                           if event == 'guide_key_offset' and onset <= t <= complete), None)
+            if offset is not None and offset - onset >= 0.02:
+                start, end, source = onset, offset, 'key'
+        intervals.append(dict(label=attempt['label'], start=start, end=end,
+                              source=source, trial=trial, recovery_end=complete))
     return intervals
 
 
@@ -324,6 +345,9 @@ def load(folder):
         info['warnings'].append('旧版记录缺少 timeline_s，无法把标签定位到回放时间轴')
         return [], info
     info['offset_s'] = offset
+    if rows[0].get('event') == 'space_session_start' and clock.timeline:
+        # Gaps occupy time on the display axis, but do not add recorded samples.
+        info['total_s'] = max(info['total_s'] or 0., clock.timeline[-1] - offset)
     intervals = (_manual_intervals(rows, clock) + _guide_intervals(rows, clock)
                  + _protocol_intervals(rows, clock))
     return _normalise(intervals, info, offset)

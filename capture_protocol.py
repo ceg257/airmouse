@@ -1,10 +1,10 @@
 """Stable event codes and Chinese instructions for the supplemental recording."""
 
 TARGETS = {
-    'index_click': '食指点击',
-    'middle_click': '中指点击',
-    'pinch': '食指与拇指捏合',
-    'clutch_thumb_ring': '无名指与拇指捏合',
+    'index_click': '食指快速点击一次：按下后立即回位，没有保持段',
+    'middle_click': '中指快速点击一次：按下后立即回位，没有保持段',
+    'pinch': '拇指与食指捏合，保持一段时间（自然即可、可长可短），然后松开回位；回位是动作的一部分',
+    'clutch_thumb_ring': '拇指与无名指快速点击一次：按下后立即回位，没有保持段',
 }
 DISTRACTORS = {
     'other_arm_lift': '抬起前臂再放回，手指保持自然',
