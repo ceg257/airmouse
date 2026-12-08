@@ -1,0 +1,194 @@
+{
+  "folds": {
+    "f1": {
+      "decoder": {
+        "pool": "mean",
+        "smooth": 1,
+        "enter": 0.8,
+        "tap": 6,
+        "hold": 10,
+        "cross": 1.2,
+        "same": 1.2,
+        "veto": false,
+        "guard": 0.0,
+        "rescue": false,
+        "rescue_strength": 0.48,
+        "release": 0.8,
+        "release_after_tap_for_hold": true
+      },
+      "hold_entry_decrease": 0.08
+    },
+    "f2": {
+      "decoder": {
+        "pool": "geom70",
+        "smooth": 1,
+        "enter": 0.9,
+        "tap": 6,
+        "hold": 10,
+        "cross": 1.2,
+        "same": 1.2,
+        "veto": false,
+        "guard": 0.0,
+        "rescue": false,
+        "rescue_strength": 0.48,
+        "release": 0.8,
+        "release_after_tap_for_hold": true
+      },
+      "hold_entry_decrease": 0.0
+    },
+    "f3": {
+      "decoder": {
+        "pool": "mean",
+        "smooth": 1,
+        "enter": 0.85,
+        "tap": 6,
+        "hold": 10,
+        "cross": 1.2,
+        "same": 1.2,
+        "veto": false,
+        "guard": 0.0,
+        "rescue": false,
+        "rescue_strength": 0.48,
+        "release": 0.8,
+        "release_after_tap_for_hold": true
+      },
+      "hold_entry_decrease": 0.0
+    }
+  },
+  "selected": {
+    "hit": 445,
+    "total": 480,
+    "unmatched": 19,
+    "recall": 0.9270833333333334,
+    "precision": 0.959051724137931,
+    "f1": 0.9427966101694916,
+    "per_class": {
+      "index_click": [
+        114,
+        120
+      ],
+      "middle_click": [
+        116,
+        120
+      ],
+      "pinch": [
+        107,
+        120
+      ],
+      "clutch_thumb_ring": [
+        108,
+        120
+      ]
+    },
+    "median_ms": 576.0,
+    "p90_ms": 926.4000000000005,
+    "extra_types": {
+      "wrong_near_action": 7,
+      "outside": 12
+    },
+    "d2_full": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        2,
+        0
+      ],
+      [
+        0,
+        2,
+        0
+      ]
+    ],
+    "fold_counts": [
+      [
+        154,
+        8
+      ],
+      [
+        146,
+        6
+      ],
+      [
+        145,
+        5
+      ]
+    ],
+    "decreases": [
+      0.08,
+      0.0,
+      0.0
+    ]
+  },
+  "baseline": {
+    "hit": 444,
+    "total": 480,
+    "unmatched": 19,
+    "recall": 0.925,
+    "precision": 0.958963282937365,
+    "f1": 0.9416755037115588,
+    "per_class": {
+      "index_click": [
+        114,
+        120
+      ],
+      "middle_click": [
+        116,
+        120
+      ],
+      "pinch": [
+        107,
+        120
+      ],
+      "clutch_thumb_ring": [
+        107,
+        120
+      ]
+    },
+    "median_ms": 577.0,
+    "p90_ms": 960.0,
+    "extra_types": {
+      "wrong_near_action": 7,
+      "outside": 12
+    },
+    "d2_full": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        2,
+        0
+      ],
+      [
+        0,
+        2,
+        0
+      ]
+    ],
+    "fold_counts": [
+      [
+        153,
+        8
+      ],
+      [
+        146,
+        6
+      ],
+      [
+        145,
+        5
+      ]
+    ],
+    "decreases": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  }
+}
