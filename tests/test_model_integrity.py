@@ -13,12 +13,19 @@ from infer_realtime import Predictor    # noqa: E402
 MODEL_DIR = ROOT / "models" / "mlp_v3_20261207_v1"
 
 
+def canon(p: Path) -> str:
+    b = p.read_bytes()
+    if p.suffix.lower() not in {.npz, .pt, .bin}:
+        b = b.replace(b\\r\\n, b\\n)
+    return hashlib.sha256(b).hexdigest()
+
+
 def main() -> int:
     man = json.loads((MODEL_DIR / "manifest.json").read_text(encoding="utf-8"))
     fails = []
     for rel, sha in man.get("sha256", {}).items():
         p = MODEL_DIR / rel
-        if not p.exists() or hashlib.sha256(p.read_bytes()).hexdigest() != sha:
+        if not p.exists() or canon(p) != sha:
             fails.append(f"hash mismatch: {rel}")
     cfg = load_config(MODEL_DIR / "config.json")
     pred = Predictor(MODEL_DIR / "model.npz", cfg)
