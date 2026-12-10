@@ -19,7 +19,7 @@
   "code/versions/mlp_v3_20261207_v1/code/run_merge.py": "adc1f16af8c64d03d49dcbe803b989313321601f1a62a91fb2f9a8122b69dfae",
   "code/versions/mlp_v3_20261207_v1/code/train.py": "20ad828d57bfbeaaaff6b855e2902d082d8aae92f9934e8835014306e7094f12",
   "config.json": "3129e7d8676cd319bcdcee8ea78fbe632866bac1de96345981050af5a22f4b98",
-  "README.md": "e25ff808f12c462925b7d9562523c50dcf83430f6bbd8c1d270bdfc3cf8bda63",
+  "README.md": "6ddfb15b60a90b9cfaa33d67edc6246a74a5830a09c807b879ff750a49b67749",
   "release.json": "e02255edfb6c4a2994599fdd9bc11c7a274fecdbe104b24eb4a980b82f87bd33",
   "replay.py": "20c01c2da298202f8ed51d0d17473f71b2724d5ff04a62d8231a8bd083493cd3",
   "requirements.txt": "9d8d29ff6d7881c794583fff7e94a3a2d93b4d9d28bf81b2e60201ca70f5b253",
@@ -43,5 +43,6 @@
   "weights/f3/fine.pt": "5b3990f82708f0872bd4eb65355b90451c004276d9602e2b07902fb5ef309f55",
   "weights/f3/hold.pt": "9975139d46a903041babd6d63370ea1ee0de6f87b7ba1925a99ded5a808a0efd",
   "weights/f3/onset.pt": "39dac30e37932535ad1fa8124710a10e286803528cfe35b54245f8017e0e97c1",
-  "weights/f3/recovery.pt": "d5279ec75cb2260a244f12556922e23438dbe1c313870209cf27d6ace71e14d3"
+  "weights/f3/recovery.pt": "d5279ec75cb2260a244f12556922e23438dbe1c313870209cf27d6ace71e14d3",
+  "f1_live_click_cursor.py": "e4512e8fbc17d0d3a64cd079968f10a3e49b1c338ba533929e7a00fba04d87a1"
 }
