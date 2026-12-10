@@ -1,4 +1,4 @@
-"""固定模型版本完整性测试：加载模型、校验 manifest、检查类别。"""
+﻿"""固定模型版本完整性测试：加载模型、校验 manifest、检查类别。"""
 import hashlib
 import json
 import sys
@@ -15,8 +15,8 @@ MODEL_DIR = ROOT / "models" / "mlp_v3_20261207_v1"
 
 def canon(p: Path) -> str:
     b = p.read_bytes()
-    if p.suffix.lower() not in {.npz, .pt, .bin}:
-        b = b.replace(b\\r\\n, b\\n)
+    if p.suffix.lower() not in {".npz", ".pt", ".bin"}:
+        b = b.replace(b"\r\n", b"\n")
     return hashlib.sha256(b).hexdigest()
 
 
