@@ -1,0 +1,11 @@
+{
+ "version": "mlp_v3_20261207_v1",
+ "sha256": {
+  "config.json": "5b51db1b5646eff8ee4d9735875d639338cf55ef73f2946a3e84602490f9960a",
+  "data_source.json": "4cae1f2f5560ab2ad6fd6efdc0daa0099830d7fb3415c893f22dad99968607b6",
+  "metrics.json": "666c86342187ba19b7f1c3845ca78a68b1e5bf05016167c96e90d1c74723d57c",
+  "model.npz": "e61c49990ac9f3ea9178a0be90a0ce5c395bcd3889879fa0efbc38ac4e9c9682",
+  "README.md": "29d41ba719d21cdf92fba9f0c1b6faa123d0a31b657f8329267a7f3b8aa9c32d",
+  "splits_all.json": "3d39046f683fd84454a9ca3170c06751479e4e3b1ff994353a4a313b3d8d37d1"
+ }
+}

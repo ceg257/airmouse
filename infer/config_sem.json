@@ -1,0 +1,165 @@
+{
+  "device": {
+    "emg_hz": 500,
+    "imu_hz": 200,
+    "emg_frame_samples": 12,
+    "emg_channels": 9,
+    "imu_frame_samples": 18,
+    "imu_channels": 6,
+    "gap_ms": 60,
+    "_note": "gap_ms = 判定丢包/断连的时间间断阈值；块间隔实测 19~30ms，块边界 dt 到 ~10ms",
+    "notch_hz": 49.87,
+    "notch_width": 2,
+    "notch_mode": "iir",
+    "notch_q": 8.0
+  },
+  "window": {
+    "ms": 600,
+    "hop_ms": 40,
+    "_note": "100 样本窗 / 20 样本步进 @500Hz；见 README「为什么是 200 ms」"
+  },
+  "features": {
+    "bins": 6,
+    "_note": "4 bins × log1p(RMS/MAD) + 每通道5个频带能量 + 通道相关2维 = 119 维",
+    "session_gain": false,
+    "gain_window_s": 30.0,
+    "bands": null,
+    "corr": false
+  },
+  "classes": [
+    "rest",
+    "index_click",
+    "middle_click",
+    "pinch",
+    "clutch_thumb_ring",
+    "clutch_three_open",
+    "other"
+  ],
+  "label_to_class": {
+    "rest": "rest",
+    "index_click": "index_click",
+    "middle_click": "middle_click",
+    "pinch": "pinch",
+    "clutch_thumb_ring": "clutch_thumb_ring",
+    "clutch_three_open": "clutch_three_open",
+    "other": "other",
+    "rest_supported": "rest",
+    "rest_aiming": "rest",
+    "other_arm_lift": "other",
+    "other_arm_move": "other",
+    "other_wrist_turn": "other",
+    "other_grip_adjust": "other",
+    "other_finger_adjust": "other",
+    "background_use": "other"
+  },
+  "ignore_labels": [
+    "free",
+    "unlabeled"
+  ],
+  "labels": {
+    "other_mode": "auto",
+    "protect_pad_s": 0.5,
+    "other_cap_per_wear": 3000,
+    "mode": "auto",
+    "_note": "auto: events.csv 的 label 列像 JSON 就走 guided，否则按 F5/F6 手打区间解析",
+    "guided": {
+      "envelope_ms": 25,
+      "threshold_frac": 0.5,
+      "threshold_floor": 3,
+      "min_peak": 2.8,
+      "min_contrast": 1.8,
+      "merge_gap_ms": 60,
+      "min_burst_ms": 100,
+      "pre_s": 0.15,
+      "post_s": 0.25,
+      "hold_extend_s": 0.15,
+      "max_action_s": 1.2,
+      "rest_head_s": 0.25,
+      "rest_guard_s": 0.3,
+      "rest_tail_gap_s": 0.6,
+      "_note": "2026-11-23 第一批：动作延迟中位 0.78s；tap 0.2~0.3s、hold ≥1s；放松相肌电仍高，故只取安静段作 rest",
+      "hold_activity": true,
+      "hold_ratio": 1.5,
+      "hold_classes": [
+        "pinch",
+        "clutch_thumb_ring"
+      ],
+      "hold_unified_rule": true,
+      "hold_tail_s": 1.5,
+      "tap_activity": true,
+      "tap_ratio": 2.0,
+      "tap_pad_s": 0.1,
+      "tap_merge_gap_s": 0.06,
+      "envelope_mode": "session",
+      "envelope_top": 3,
+      "base_lo_frac": 0.02,
+      "base_hi_ratio": 3.0,
+      "prep_effort_ratio": 1.8,
+      "label_rule": "rise_excursion",
+      "rise_on": 0.3,
+      "rise_off": 0.2,
+      "rise_sustain_s": 0.1,
+      "rise_on_ratio": 0.15,
+      "rise_off_ratio": 0.4,
+      "max_tap_s": 0.8,
+      "max_hold_s": 1.6,
+      "pinch_cover_release": false,
+      "pinch_release_tail_s": 4.0,
+      "pinch_off_ratio": 0.3,
+      "rise_score_mode": "ac_median",
+      "rise_score_hp_ms": 500.0,
+      "ac_base_floor_ratio": 0.05
+    },
+    "edited_refine": true,
+    "refine_ratio": 1.5,
+    "refine_pad_s": 0.15,
+    "refine_merge_gap_s": 0.15,
+    "dead_zone_s": 0.25,
+    "other_active_ratio": 1.5,
+    "other_requires_edited": false,
+    "capture_skip_actions": [
+      "other_finger_adjust"
+    ]
+  },
+  "model": {
+    "hidden": [
+      32,
+      16
+    ],
+    "dropout": 0.0
+  },
+  "train": {
+    "lr": 0.001,
+    "weight_decay": 0.0001,
+    "epochs": 120,
+    "patience": 15,
+    "batch_size": 64,
+    "seed": 42,
+    "train_hop_ms": 20,
+    "min_window_coverage": 0.5,
+    "class_weighting": "balanced",
+    "max_class_weight": 6,
+    "rest_cap_ratio": 3,
+    "background_cap_no_action": 1500
+  },
+  "decision": {
+    "rest_label": "rest",
+    "conf_min": 0.7,
+    "confirm_frames": 3,
+    "refractory_ms": 300,
+    "exit_ratio": 0.45,
+    "per_class_confirm": {
+      "index_click": 4,
+      "middle_click": 4,
+      "pinch": 8,
+      "clutch_thumb_ring": 8,
+      "other": 999
+    },
+    "other_margin": 0
+  },
+  "eval": {
+    "match_pre_s": 0.05,
+    "match_post_s": 0.6,
+    "match_mode": "overlap"
+  }
+}

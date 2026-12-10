@@ -1,0 +1,34 @@
+{
+ "event_level_heldout_3_groups": {
+  "hit": 52,
+  "total": 60,
+  "recall": 0.867,
+  "per_class": {
+   "index_click": "14/15",
+   "middle_click": "15/15",
+   "pinch": "9/15",
+   "clutch_thumb_ring": "14/15"
+  },
+  "fp_per_hour": 253,
+  "latency_median_ms": 557
+ },
+ "three_fold_pooled": {
+  "hit": 423,
+  "total": 480,
+  "recall": 0.881,
+  "fp_per_hour": 128
+ },
+ "window_level_test": {
+  "accuracy": 0.764,
+  "balanced_accuracy": 0.786
+ },
+ "d2_holdout": {
+  "target": "9/20",
+  "negatives_per_hour": 31
+ },
+ "checks": {
+  "pass": 22,
+  "warn": 2,
+  "fail": 0
+ }
+}

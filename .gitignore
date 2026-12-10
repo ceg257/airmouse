@@ -1,10 +1,14 @@
 .venv*/
+.venv-wave/
 __pycache__/
 *.pyc
 *.log
 *.log.*
+runs/
 recordings/
 数据/
+数据*/
+数据集*/
 test_artifacts/
 studio_config.json
 *.zip

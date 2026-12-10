@@ -32,7 +32,7 @@ class Guide(W.QDialog):
         lay=W.QVBoxLayout(self)
         self.mode=W.QComboBox()
         for title, key in [('目标手势','target'), ('常见干扰','distractor'),
-                           ('明确静息','rest'), ('连续使用背景（无目标）','background')]:
+                           ('明确静息','rest')]:
             self.mode.addItem(title,key)
         lay.addWidget(self.mode)
         self.timing=W.QComboBox()

@@ -1,0 +1,2 @@
+numpy>=1.24
+# 回放/推理只需 numpy；导出 ONNX 需额外安装 onnx

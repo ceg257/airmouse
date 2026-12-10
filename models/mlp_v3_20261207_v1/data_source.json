@@ -1,0 +1,45 @@
+{
+ "version": "mlp_v3_20261207_v1",
+ "created_at": "2026-12-07",
+ "model": "runs/v3_reset/all/model.npz",
+ "train_sessions": 48,
+ "val_sessions": [
+  "P01_wear01_20261206_211723_137464",
+  "P01_wear03_20261206_212503_357134",
+  "P01_wear04_20261206_212916_637777"
+ ],
+ "test_sessions": [
+  "P01_wear12_20261206_220529_627408",
+  "P01_wear13_20261206_220838_319711",
+  "P01_wear14_20261206_221443_471194"
+ ],
+ "data_sources": {
+  "v3_target": {
+   "count": 24,
+   "note": "排除 wear02 卡死通道组；每类 5 次/组"
+  },
+  "v2_target": {
+   "count": 10,
+   "note": "只进训练"
+  },
+  "negatives": {
+   "count": 20,
+   "note": "旧 A/B 手动块 5 + D2 dev rest/distractor/background 15"
+  }
+ },
+ "label_policy": {
+  "pinch/clutch": "空格键 onset/offset",
+  "index/middle": "AC rise 波形估计",
+  "rest": "引导准备相",
+  "other": "旧负样本",
+  "edited_refine": false
+ },
+ "excluded": [
+  "P01_wear02_20261206_212027_191539 (ch7/ch8 短卡死)"
+ ],
+ "decode": "C (conf0.85/tap6/hold10/ref1.2s/exit0.45/margin0)",
+ "known_warnings": [
+  "D2 跨天 target 9/20（域偏移，C 解码）",
+  "旧 B 数据 216/400 vs 旧模型 317/400（未在旧 B 目标上训练）"
+ ]
+}
