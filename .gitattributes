@@ -1,0 +1,5 @@
+﻿# 统一文本换行，保证 manifest 哈希在任意平台可校验
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.pt binary
+*.npz binary
