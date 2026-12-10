@@ -71,7 +71,7 @@
 - 数据：`数据集-重置版/v3_curated/`（54 session junction + 重写的 `events.edited.csv` + splits）
 - 模型：`runs/v3_reset/f1|f2|f3/model.npz`（训练配置 `config_v3_reset.json`）
 - 评估：`runs/v3_reset/eval_summary.json`
-- 脚本：`D:\S.S.E\_build\build_v3_curated.py`、`eval_v3_reset.py`
+- 脚本：`_build\build_v3_curated.py`、`eval_v3_reset.py`
 
 ## 7. 下一步建议
 

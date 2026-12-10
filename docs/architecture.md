@@ -289,12 +289,12 @@ margin_ok = (other_margin<=0) or (pc − p[other] ≥ other_margin)
 
 ```powershell
 $py='D:\Miniconda3\envs\dl\python.exe'; $env:MKL_THREADING_LAYER='SEQUENTIAL'
-cd 'D:\S.S.E\growth\research\ANPX—基于稀疏算法的应用\空鼠\手势识别MLP'
+cd '手势识别MLP'
 & $py -B check_contract.py                    # 契约（当前 19 项 0 FAIL）
 & $py -B run_merge.py --config config_final.json --out runs/<name>   # 5 折留一
 & $py -B evaluate.py --model ... --data ... --out ... --config config_final.json
-& $py -B D:\S.S.E\_build\qc_d2.py             # D2 通道质检
-& $py -B D:\S.S.E\_build\wear03_deep.py       # wear03 错误结构
+& $py -B _build\qc_d2.py             # D2 通道质检
+& $py -B _build\wear03_deep.py       # wear03 错误结构
 ```
 
 | 内容 | 文件 |
