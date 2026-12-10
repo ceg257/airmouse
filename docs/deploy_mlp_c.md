@@ -33,7 +33,7 @@ python deploy_20261205/code/infer_realtime.py `
 **部署锁检查**（会核对 C 参数、模型一致性、清单哈希、依赖文件）：
 
 ```
-python D:/S.S.E/_build/check_deploy.py --print-cmd
+python _build/check_deploy.py --print-cmd
 ```
 
 > 注意：`check_contract.py` 仍然只检查研究基线（`config_final.json` + `baseline_20261201c`），
