@@ -89,6 +89,14 @@ class LeftClickArbiter:
         self._settle(episode, wall_ms, 2, origin)
         return True
 
+    def confirm_single(self, episode, wall_ms):
+        self._tick(wall_ms, inclusive=False)
+        state = self._pending.get(episode)
+        if state is None or state.first_deadline is None:
+            return False
+        self._settle(episode, wall_ms, 1, "f1")
+        return True
+
     def advance(self, wall_ms):
         self._tick(wall_ms, inclusive=True)
 

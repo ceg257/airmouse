@@ -1,0 +1,329 @@
+"""Run the frozen F1 mouse with an opt-in, F1-anchored double-click branch."""
+from __future__ import annotations
+
+import argparse
+from collections import deque
+from ctypes import c_int, c_uint, c_ulong, c_void_p
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from threading import Lock
+import time
+
+import numpy as np
+import torch
+
+from double_click_trial import BufferedLeftClick, SpectralPairModel
+from rk_protocol import TYPE_EMG, TYPE_IMU, TcpSource
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RELEASE = ROOT / "releases" / "20261208-tcn-shadow"
+sys.path.insert(0, str(RELEASE))
+from f1_live_click_cursor import CursorOutput, GestureWorker, smooth_deadzone
+from replay import CaptureFeatures, ReplayModel, features_batch, scores_onset
+from common import notch_iir
+from v3_onset_experiment import DETECTION_CLASSES
+
+
+SILENCE_MS = 120
+
+
+def monotonic_ms():
+    return time.monotonic_ns() // 1_000_000
+
+
+def trace(kind, **fields):
+    print(json.dumps({"event": kind, **fields}, ensure_ascii=False), flush=True)
+
+
+class TrialLive:
+    def __init__(self, model, pair, dispatch, interval, modes, clock=monotonic_ms, log=trace):
+        self.model = model
+        self.pair = pair
+        self.dispatch, self.clock, self.log = dispatch, clock, log
+        self.interval_ms = round(interval * 1000)
+        self.right, self.pinch, self.clutch = modes
+        self.frozen = self.scrolling = False
+        self.on_mode = lambda frozen, scrolling: None
+        self.last_right = -np.inf
+        self.main_index = model.cfg["classes"].index("index_click")
+        self.onset_index = DETECTION_CLASSES.index("index_click")
+        self.reset()
+
+    def reset(self):
+        self.front = CaptureFeatures(self.model.cfg)
+        self.history = deque(maxlen=150)
+        self.pair.reset()
+        self.filter_state = None
+        self.last_stamp = self.last_packet_ms = None
+        self.samples = self.new_windows = 0
+        self.processed = -np.inf
+        self.last_left_anchor_ms = -np.inf
+
+    def _send(self, button, count, gap, current, anchor_ms=None):
+        now = self.clock()
+        def allowed():
+            return current() and not self.frozen and self._fresh(self.clock())
+
+        if not allowed():
+            return
+        interval_elapsed = (anchor_ms - self.last_left_anchor_ms) if button == 1 else (now - self.last_right)
+        if interval_elapsed < self.interval_ms:
+            self.log("operation_cooldown", button=button, count=count)
+            return
+        if not self.dispatch(button, count, gap, allowed):
+            return
+        if button == 1:
+            self.last_left_anchor_ms = anchor_ms
+        else:
+            self.last_right = self.clock()
+
+    def _fresh(self, now):
+        return self.last_packet_ms is not None and now - self.last_packet_ms <= SILENCE_MS
+
+    def timer(self, current):
+        now = self.clock()
+        if not current() or self.frozen or not self._fresh(now):
+            self.pair.cancel(now)
+            return
+        requests, scores = self.pair.step(self.clock)
+        for episode, prefix_ms, margin in scores:
+            self.log("pair_score", episode=episode, prefix_ms=prefix_ms, margin=round(margin, 4))
+        for request in requests:
+            self.log("left_request", episode=request.episode, count=request.count,
+                     gap_ms=request.gap_ms, requested_ms=request.wall_ms)
+            self._send(1, request.count, request.gap_ms, current, anchor_ms=int(request.episode))
+
+    def push(self, frame, current=lambda: True, received_ms=None):
+        device = self.model.cfg["device"]
+        hz = device["emg_hz"]
+        received_ms = self.clock() if received_ms is None else received_ms
+        if not current():
+            return
+        if self.clock() - received_ms > SILENCE_MS:
+            self.reset()
+            return
+        if self.last_stamp is not None and not 0 < frame.ts_ms - self.last_stamp <= device["gap_ms"]:
+            self.reset()
+        raw = frame.data[:, :frame.count].T
+        if raw.shape != (12, 9):
+            self.reset()
+            self.log("unexpected_emg_packet", shape=list(raw.shape))
+            return
+        self.last_stamp, self.last_packet_ms = frame.ts_ms, received_ms
+        block, self.filter_state = notch_iir(raw, hz, device["notch_hz"], device["notch_q"], self.filter_state)
+        self.samples += len(block)
+        stamp = (self.samples - 1) / hz
+        self.front.push(block, stamp)
+        times = tuple(self.front.times)
+        values = ()
+        if times:
+            windows = np.asarray(self.front.windows)
+            coarse, fine = features_batch(windows, 6), features_batch(windows, 12)
+            self.history.extend(zip(times, coarse, fine))
+            self.new_windows += len(times)
+            onset = self.model.onset_pkg
+            main, auxiliary = scores_onset(self.model.onset_model, coarse, onset["mean"].numpy(),
+                                         onset["scale"].numpy())
+            other = np.max(np.delete(auxiliary[:, 1:], self.onset_index - 1, axis=1), axis=1)
+            values = np.column_stack((auxiliary[:, self.onset_index], main[:, self.main_index], other))
+        self.front.windows.clear()
+        self.front.times.clear()
+        self.pair.observe(raw, block, stamp, times, values)
+        if len(self.history) >= 20 and self.new_windows >= 6:
+            self.new_windows = 0
+            stamps, coarse, fine = map(np.asarray, zip(*self.history))
+            for event in self.model.events(coarse, fine, stamps, self.samples / hz):
+                if not current():
+                    return
+                if event["t"] > self.processed:
+                    self._event(event, current)
+            self.processed = round(float(stamps[-1]), 3)
+        self.timer(current)
+
+    def _event(self, event, current):
+        label = event["cls"]
+        if label == "clutch_thumb_ring" and self.clutch:
+            self.frozen = not self.frozen
+            self.pair.cancel(self.clock())
+            self.on_mode(self.frozen, self.scrolling)
+        elif label == "pinch" and self.pinch and not self.frozen:
+            self.scrolling = not self.scrolling
+            self.pair.cancel(self.clock())
+            self.on_mode(self.frozen, self.scrolling)
+        elif label == "middle_click" and self.right:
+            self.pair.cancel(self.clock())
+            self._send(3, 1, 0, current)
+        elif label == "index_click" and not self.frozen and self._fresh(self.clock()):
+            self.log("left_candidate", anchor_s=event["t"], host_ms=self.clock())
+            if self.pair.offer_first(event["t"], self.clock()):
+                self.log("absorbed_late_f1", anchor_s=event["t"], host_ms=self.clock())
+
+
+class TrialWorker(GestureWorker):
+    def reset(self):
+        super().reset()
+        with self.ready:
+            self.ready.notify_all()
+
+    def run(self):
+        applied = -1
+        try:
+            while True:
+                with self.ready:
+                    while not self.pending and not self.stopping and self.generation == applied:
+                        deadline = self.live.pair.deadline
+                        delay = None if deadline is None else max(0., (deadline - self.live.clock()) / 1000)
+                        if not self.ready.wait(delay):
+                            break
+                    if self.stopping:
+                        return
+                    frame = self.pending.popleft() if self.pending else None
+                    generation = self.generation
+                    self.active_generation = generation
+                    reset_modes = self.reset_modes
+                    self.reset_modes = False
+                if reset_modes:
+                    self.live.frozen = self.live.scrolling = False
+                if generation != applied:
+                    self.live.reset()
+                    applied = generation
+                def current():
+                    return self.current(generation)
+
+                if frame is None:
+                    self.live.timer(current)
+                else:
+                    packet, received = frame
+                    self.live.push(packet, current, round(received * 1000))
+        except Exception as exc:
+            self.error = exc
+            self.on_failure()
+
+
+class TrialCursor(CursorOutput):
+    def __init__(self, *args):
+        self.dispatch_lock = Lock()
+        super().__init__(*args)
+
+    def tick(self, now):
+        with self.dispatch_lock:
+            super().tick(now)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pair-model", type=Path,
+                        default=Path(__file__).resolve().parents[1] / "weights" / "spectral_svm_f1_shadow.npz")
+    parser.add_argument("--check", action="store_true", help="校验权重与依赖，随后退出")
+    parser.add_argument("--click", action="store_true", help="启用真实鼠标按钮输出")
+    parser.add_argument("--cursor-dir", type=Path, default=Path.home() / "airmouse" / "cursor")
+    parser.add_argument("--display", default=os.environ.get("DISPLAY", ":0"))
+    parser.add_argument("--port", type=int, default=9001)
+    parser.add_argument("--interval", type=float, default=1.0)
+    args = parser.parse_args()
+    if not np.isfinite(args.interval) or args.interval <= 0:
+        parser.error("--interval must be positive and finite")
+    if args.click and not args.check and shutil.which("xdotool") is None:
+        parser.error("xdotool is required for native clicks")
+    torch.set_num_threads(1)
+    pair = BufferedLeftClick(SpectralPairModel(args.pair_model))
+    model = ReplayModel("f1")
+    if args.check:
+        trace("check_ok", emg_hz=model.cfg["device"]["emg_hz"], ticks=pair.model.ticks,
+              pair_cap_ms=pair.model.cap_ms)
+        return
+    sys.path.insert(0, str(args.cursor_dir))
+    from cursor_v3 import CalibV3, MapperV3, make_sink
+
+    calib = CalibV3.load(args.cursor_dir / "calib_v3.json")
+    os.environ["DISPLAY"] = args.display
+    sink = make_sink("xtest", args.display)
+
+    class TrialMapper(MapperV3):
+        def _dz(self, value):
+            return smooth_deadzone(value, self.dz, 2.)
+
+    def make_mapper():
+        return TrialMapper(calib, kx=30., ky=16., deadzone=2.)
+
+    def stop_source():
+        source.stop()
+
+    button_event = sink.xtst.XTestFakeButtonEvent
+    button_event.argtypes = [c_void_p, c_uint, c_int, c_ulong]
+
+    def wheel(direction):
+        if args.click:
+            button = 5 if direction > 0 else 4
+            button_event(sink.dp, button, 1, 0)
+            button_event(sink.dp, button, 0, 0)
+            sink.x11.XFlush(sink.dp)
+
+    cursor = TrialCursor(make_mapper, sink, wheel, model.cfg["device"]["imu_hz"], 100., 80., stop_source)
+
+    def dispatch(button, count, gap, allowed):
+        with cursor.dispatch_lock:
+            if not allowed():
+                return False
+            trace("click_dispatch", button=button, count=count, requested_gap_ms=gap,
+                  native=args.click, host_ms=monotonic_ms())
+            if args.click:
+                command = ["xdotool", "click"]
+                if count == 2:
+                    command.extend(("--repeat", "2", "--delay", str(gap)))
+                command.append(str(button))
+                try:
+                    subprocess.run(command, check=True, timeout=2)
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                    try:
+                        subprocess.run(["xdotool", "mouseup", str(button)], check=False, timeout=.5)
+                    except (OSError, subprocess.TimeoutExpired):
+                        trace("mouse_release_failed", button=button)
+                    raise
+        if args.click:
+            trace("click_command_returned", button=button, count=count, host_ms=monotonic_ms())
+        return True
+
+    live = TrialLive(model, pair, dispatch, args.interval, (True, True, True))
+    gestures = TrialWorker(live, stop_source, cursor.mode)
+    live.on_mode = gestures.change_mode
+
+    def reset():
+        gestures.reset()
+        cursor.reset()
+
+    def on_frame(frame):
+        if frame.kind == TYPE_EMG:
+            gestures.push(frame)
+        elif frame.kind == TYPE_IMU:
+            cursor.push(frame)
+
+    def status(message):
+        if message.startswith("[tcp] disconnected"):
+            reset()
+        trace("stream", message=message)
+
+    source = TcpSource("127.0.0.1", args.port, on_frame, on_status=status, on_connect=reset)
+    trace("trial_started", native=args.click, port=args.port, decision_cap_ms=pair.model.cap_ms)
+    cursor.start()
+    gestures.start()
+    try:
+        source.run()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        source.stop()
+        gestures.close()
+        cursor.close()
+    for worker in (gestures, cursor):
+        if worker.error is not None:
+            raise worker.error
+
+
+if __name__ == "__main__":
+    main()

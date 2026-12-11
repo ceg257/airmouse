@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# 打包双击试用 bundle（在仓库根目录执行；产物在 dist/）。
+set -euo pipefail
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+stamp="$(date +%Y%m%d-%H%M)"
+out="$root/dist/airmouse-double-click-trial-$stamp.tar.gz"
+mkdir -p "$root/dist"
+
+for f in \
+    run-double-click.sh \
+    tools/run_double_click_trial.sh \
+    docs/double_click_trial.md \
+    weights/spectral_svm_f1_shadow.npz \
+    infer/double_click_trial.py \
+    infer/f1_double_click_trial.py \
+    infer/double_click_features.py \
+    infer/left_click_arbiter.py \
+    infer/rk_protocol.py \
+    infer/requirements-double-click.txt \
+    releases/20261208-tcn-shadow/README.md \
+    releases/20261208-tcn-shadow/replay.py \
+    releases/20261208-tcn-shadow/f1_live_click_cursor.py \
+    releases/20261208-tcn-shadow/config.json \
+    releases/20261208-tcn-shadow/release.json \
+    releases/20261208-tcn-shadow/manifest.json \
+    releases/20261208-tcn-shadow/requirements.txt; do
+    if [[ ! -e "$root/$f" ]]; then
+        echo "missing: $f" >&2
+        exit 1
+    fi
+done
+
+tar -czf "$out" -C "$root" \
+    run-double-click.sh \
+    tools/run_double_click_trial.sh \
+    docs/double_click_trial.md \
+    weights/spectral_svm_f1_shadow.npz \
+    infer/double_click_trial.py \
+    infer/f1_double_click_trial.py \
+    infer/double_click_features.py \
+    infer/left_click_arbiter.py \
+    infer/rk_protocol.py \
+    infer/requirements-double-click.txt \
+    releases/20261208-tcn-shadow
+
+echo "bundle: $out"
+ls -lh "$out"

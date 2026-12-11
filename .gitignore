@@ -12,3 +12,5 @@ recordings/
 test_artifacts/
 studio_config.json
 *.zip
+dist/
+preview_fit.py

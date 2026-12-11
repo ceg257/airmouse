@@ -1,0 +1,2 @@
+# Install in the existing F1 environment.
+scipy

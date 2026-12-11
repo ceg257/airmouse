@@ -71,6 +71,21 @@ python infer/train.py --data "<数据集目录>" --out runs/exp1 `
 
 训练/评估细节见 `docs/model_mlp_v3_training.md`。
 
+
+## 双击试用（F1 环境）
+
+在已经能跑 F1 鼠标的 RK Linux 板上，用本仓库的 F1 首击 + 双击仲裁做试用：
+
+`ash
+python3 -m pip install -r infer/requirements-double-click.txt   # scipy；torch 沿用 F1 环境
+bash run-double-click.sh --check
+bash run-double-click.sh --click | tee trial.log
+`
+
+- 权重已包含在 weights/spectral_svm_f1_shadow.npz；
+- 详细动作、日志字段和已知限制见 docs/double_click_trial.md；
+- 给同伴的独立试用包：ash tools/build_double_click_trial_bundle.sh（产物在 dist/）。
+
 ## 部署要点
 
 - 板端推流帧：8 字节头 + 225 字节 payload（`infer/rk_protocol.py`）；
