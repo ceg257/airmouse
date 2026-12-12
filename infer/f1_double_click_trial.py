@@ -8,15 +8,17 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
-from threading import Lock
+from threading import RLock
 import time
 
 import numpy as np
 import torch
 
 from double_click_trial import BufferedLeftClick, SpectralPairModel
+from pinch_drag import DragSwitch
 from rk_protocol import TYPE_EMG, TYPE_IMU, TcpSource
 
 
@@ -41,7 +43,8 @@ def trace(kind, **fields):
 
 
 class TrialLive:
-    def __init__(self, model, pair, dispatch, interval, modes, clock=monotonic_ms, log=trace):
+    def __init__(self, model, pair, dispatch, interval, modes, clock=monotonic_ms, log=trace, drag=None):
+        self.drag = drag
         self.model = model
         self.pair = pair
         self.dispatch, self.clock, self.log = dispatch, clock, log
@@ -55,6 +58,8 @@ class TrialLive:
         self.reset()
 
     def reset(self):
+        if self.drag:
+            self.drag.release("reset")
         self.front = CaptureFeatures(self.model.cfg)
         self.history = deque(maxlen=150)
         self.pair.reset()
@@ -64,10 +69,13 @@ class TrialLive:
         self.processed = -np.inf
         self.last_left_anchor_ms = -np.inf
 
+    def _blocked(self):
+        return self.frozen or (self.drag is not None and self.drag.blocks_clicks)
+
     def _send(self, button, count, gap, current, anchor_ms=None):
         now = self.clock()
         def allowed():
-            return current() and not self.frozen and self._fresh(self.clock())
+            return current() and not self._blocked() and self._fresh(self.clock())
 
         if not allowed():
             return
@@ -87,7 +95,7 @@ class TrialLive:
 
     def timer(self, current):
         now = self.clock()
-        if not current() or self.frozen or not self._fresh(now):
+        if not current() or self._blocked() or not self._fresh(now):
             self.pair.cancel(now)
             return
         requests, scores = self.pair.step(self.clock)
@@ -131,6 +139,10 @@ class TrialLive:
                                          onset["scale"].numpy())
             other = np.max(np.delete(auxiliary[:, 1:], self.onset_index - 1, axis=1), axis=1)
             values = np.column_stack((auxiliary[:, self.onset_index], main[:, self.main_index], other))
+            if self.drag and self.drag.fast and current():
+                for t, q, p in zip(times, auxiliary, main):
+                    self.drag.observe(t, q[DETECTION_CLASSES.index("pinch")],
+                                      p[self.model.cfg["classes"].index("pinch")])
         self.front.windows.clear()
         self.front.times.clear()
         self.pair.observe(raw, block, stamp, times, values)
@@ -148,13 +160,22 @@ class TrialLive:
     def _event(self, event, current):
         label = event["cls"]
         if label == "clutch_thumb_ring" and self.clutch:
+            if self.drag:
+                self.drag.release("freeze")
             self.frozen = not self.frozen
             self.pair.cancel(self.clock())
             self.on_mode(self.frozen, self.scrolling)
+            self.log("freeze", active=self.frozen)
         elif label == "pinch" and self.pinch and not self.frozen:
-            self.scrolling = not self.scrolling
             self.pair.cancel(self.clock())
-            self.on_mode(self.frozen, self.scrolling)
+            if self.drag:
+                self.drag.toggle(event["t"], lambda: current() and self._fresh(self.clock()))
+            else:
+                self.scrolling = not self.scrolling
+                self.on_mode(self.frozen, self.scrolling)
+                self.log("scroll", active=self.scrolling)
+        elif self._blocked():
+            self.log("click_blocked", label=label)
         elif label == "middle_click" and self.right:
             self.pair.cancel(self.clock())
             self._send(3, 1, 0, current)
@@ -203,15 +224,21 @@ class TrialWorker(GestureWorker):
         except Exception as exc:
             self.error = exc
             self.on_failure()
+        finally:
+            if self.live.drag:
+                self.live.drag.release("worker_exit")
 
 
 class TrialCursor(CursorOutput):
     def __init__(self, *args):
-        self.dispatch_lock = Lock()
+        self.dispatch_lock = RLock()
+        self.drag = None
         super().__init__(*args)
 
     def tick(self, now):
         with self.dispatch_lock:
+            if self.drag:
+                self.drag.check()
             super().tick(now)
 
 
@@ -225,7 +252,14 @@ def main():
     parser.add_argument("--display", default=os.environ.get("DISPLAY", ":0"))
     parser.add_argument("--port", type=int, default=9001)
     parser.add_argument("--interval", type=float, default=1.0)
+    parser.add_argument("--pinch-mode", choices=("scroll", "drag"), default="scroll")
+    parser.add_argument("--drag-timeout", type=float, default=15., help="最长按住秒数")
+    parser.add_argument("--fast-release", action="store_true", help="实验性启动检测提前释放")
     args = parser.parse_args()
+    if not 1 <= args.drag_timeout <= 120:
+        parser.error("--drag-timeout must be 1..120 seconds")
+    if args.fast_release and args.pinch_mode != "drag":
+        parser.error("--fast-release requires drag mode")
     if not np.isfinite(args.interval) or args.interval <= 0:
         parser.error("--interval must be positive and finite")
     if args.click and not args.check and shutil.which("xdotool") is None:
@@ -235,7 +269,7 @@ def main():
     model = ReplayModel("f1")
     if args.check:
         trace("check_ok", emg_hz=model.cfg["device"]["emg_hz"], ticks=pair.model.ticks,
-              pair_cap_ms=pair.model.cap_ms)
+              pair_cap_ms=pair.model.cap_ms, pinch_mode=args.pinch_mode, fast_release=args.fast_release)
         return
     sys.path.insert(0, str(args.cursor_dir))
     from cursor_v3 import CalibV3, MapperV3, make_sink
@@ -266,6 +300,20 @@ def main():
 
     cursor = TrialCursor(make_mapper, sink, wheel, model.cfg["device"]["imu_hz"], 100., 80., stop_source)
 
+    def left_button(down):
+        if not args.click:
+            return
+        if button_event(sink.dp, 1, int(down), 0):
+            sink.x11.XFlush(sink.dp)
+        elif down:
+            raise RuntimeError("XTest left down failed")
+        else:
+            subprocess.run(["xdotool", "mouseup", "1"], check=True, timeout=1)
+
+    if args.pinch_mode == "drag":
+        cursor.drag = DragSwitch(cursor.dispatch_lock, left_button, monotonic_ms, trace,
+                                 round(1000 * args.drag_timeout), args.fast_release)
+
     def dispatch(button, count, gap, allowed):
         with cursor.dispatch_lock:
             if not allowed():
@@ -289,15 +337,19 @@ def main():
             trace("click_command_returned", button=button, count=count, host_ms=monotonic_ms())
         return True
 
-    live = TrialLive(model, pair, dispatch, args.interval, (True, True, True))
+    live = TrialLive(model, pair, dispatch, args.interval, (True, True, True), drag=cursor.drag)
     gestures = TrialWorker(live, stop_source, cursor.mode)
     live.on_mode = gestures.change_mode
 
     def reset():
         gestures.reset()
+        if cursor.drag:
+            cursor.drag.disconnect()
         cursor.reset()
 
     def on_frame(frame):
+        if cursor.drag and frame.kind in (TYPE_EMG, TYPE_IMU) and frame.count:
+            cursor.drag.packet(frame.kind == TYPE_IMU, frame.ts_ms)
         if frame.kind == TYPE_EMG:
             gestures.push(frame)
         elif frame.kind == TYPE_IMU:
@@ -309,7 +361,12 @@ def main():
         trace("stream", message=message)
 
     source = TcpSource("127.0.0.1", args.port, on_frame, on_status=status, on_connect=reset)
-    trace("trial_started", native=args.click, port=args.port, decision_cap_ms=pair.model.cap_ms)
+    trace("trial_started", native=args.click, port=args.port, decision_cap_ms=pair.model.cap_ms,
+          pinch_mode=args.pinch_mode, fast_release=args.fast_release, pid=os.getpid())
+    # Let the receive loop unwind normally, including the release path.
+    for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
+        if sig is not None:
+            signal.signal(sig, lambda *_: stop_source())
     cursor.start()
     gestures.start()
     try:
@@ -318,8 +375,12 @@ def main():
         pass
     finally:
         source.stop()
-        gestures.close()
-        cursor.close()
+        try:
+            gestures.close()
+        finally:
+            cursor.close()
+            if cursor.drag:
+                cursor.drag.release("shutdown")
     for worker in (gestures, cursor):
         if worker.error is not None:
             raise worker.error

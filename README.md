@@ -72,21 +72,23 @@ python infer/train.py --data "<数据集目录>" --out runs/exp1 `
 训练/评估细节见 `docs/model_mlp_v3_training.md`。
 
 
-## 双击试用（F1 环境）
+## 板端试用（F1 环境）
 
-在已经能跑 F1 鼠标的 RK Linux 板上，用本仓库的 F1 首击 + 双击仲裁做试用：
+**[滚轮与拖拽试用步骤和测试清单](docs/pinch_trial.md)**。两个入口都支持食指单击和双击，任选一个。保留板端腕带推流，先退出旧鼠标程序。
 
-`ash
-python3 -m pip install -r infer/requirements-double-click.txt   # scipy；torch 沿用 F1 环境
-bash run-double-click.sh --check
-bash run-double-click.sh --click | tee trial.log
-`
+```bash
+# A · 短捏切换竖向滚轮
+bash run-scroll.sh --check
+bash run-scroll.sh --click 2>&1 | tee scroll.log
 
-- 权重已包含在 weights/spectral_svm_f1_shadow.npz；
-- 详细动作、日志字段和已知限制见 docs/double_click_trial.md；
-- 给同伴的独立试用包：ash tools/build_double_click_trial_bundle.sh（产物在 dist/）。
+# B · 退出 A 后运行。短捏按住左键，再短捏释放
+bash run-drag.sh --check
+bash run-drag.sh --click 2>&1 | tee drag.log
+```
 
-## 部署要点
+去掉 `--click` 只移动光标并记录按钮请求。旧入口 `run-double-click.sh` 默认使用滚轮版。打包可运行 `bash tools/build_double_click_trial_bundle.sh`，文件在 dist/。
+
+## 部署要点（旧 MLP 入口 infer/infer_realtime.py）
 
 - 板端推流帧：8 字节头 + 225 字节 payload（`infer/rk_protocol.py`）；
 - 推理进程只消费 notch 后的 9 路 EMG（IMU 尚未接入光标）；
