@@ -75,6 +75,7 @@ class Candidate:
     anchor: float
     episode: str
     slot: int = 0
+    rejected: int = 0
 
 
 class BufferedLeftClick:
@@ -137,9 +138,7 @@ class BufferedLeftClick:
     def step(self, clock):
         state = self.pending
         scores = []
-        evaluated = 0
         if state is not None and self.last_sample is not None and self.aux_times:
-            confirmed = False
             while state.slot < len(self.model.ticks):
                 tick = self.model.ticks[state.slot]
                 if self.last_sample + 1e-6 < state.anchor + tick * .024:
@@ -150,14 +149,15 @@ class BufferedLeftClick:
                                               np.asarray(self.aux_values))
                 if vector is None:
                     break
-                evaluated += 1
                 margin = self.model.margin(slot, vector)
+                if not isfinite(margin):
+                    break
                 scores.append((state.episode, tick * 24, margin))
                 if margin >= self.model.threshold:
                     self.arbiter.confirm_double(state.episode, "f1", clock())
-                    confirmed = True
                     break
-            if not confirmed and evaluated == len(self.model.ticks):
+                state.rejected += 1
+            if state.rejected == len(self.model.ticks):
                 self.arbiter.confirm_single(state.episode, clock())
         self.arbiter.advance(clock())
         ready = self.arbiter.drain()

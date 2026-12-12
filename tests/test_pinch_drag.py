@@ -3,11 +3,16 @@ from pathlib import Path
 import sys
 from threading import RLock
 import unittest
+from types import SimpleNamespace
+import socket
+import struct
+from threading import Event
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "infer"))
 from f1_double_click_trial import (BufferedLeftClick, DragSwitch, ReplayModel,
                                    SpectralPairModel, TrialLive, torch)
+from f1_double_click_trial import StreamGuard, TYPE_EMG, TYPE_IMU, TcpSource
 
 
 class PinchTests(unittest.TestCase):
@@ -84,6 +89,111 @@ class PinchTests(unittest.TestCase):
         self.event()
         self.assertFalse(self.live.scrolling)
         self.assertFalse(self.calls)
+
+    def test_timeout_in_scroll_cannot_start_drag(self):
+        self.live.combined = True
+        self.event()
+        self.advance(20)
+        self.event("index_click")
+        self.advance(4)
+        self.live.timer(lambda: True)
+        self.assertTrue(self.live.scrolling)
+        self.assertFalse(self.calls)
+        self.assertIn(("scroll_unconfirmed_ignored", None), self.events)
+
+    def test_late_double_cannot_start_drag(self):
+        self.live.combined = True
+        self.event()
+        self.advance(20)
+        self.event("index_click")
+        pair = self.live.pair
+        self.now = pair.deadline + 1
+        self.live.last_packet_ms = self.now
+        self.drag.last_emg = self.drag.last_imu = self.now
+        self.assertFalse(pair.arbiter.confirm_double(pair.pending.episode, "f1", self.now))
+        self.live.timer(lambda: True)
+        self.assertTrue(self.live.scrolling)
+        self.assertFalse(self.calls)
+
+    def test_standalone_scroll_reset(self):
+        self.live.drag = None
+        self.event()
+        self.live.reset()
+        self.assertFalse(self.live.scrolling)
+
+    def test_real_decoder_cross_only(self):
+        import numpy as np
+        from replay import decode
+        classes = self.model.cfg["classes"]
+        trace = SimpleNamespace(t=np.array([1., 1.8, 2.6]), prob=np.ones(3))
+        entry = dict(q=np.zeros((3, 5)), recovery=np.zeros(3),
+                     models=np.zeros((4, 3, len(classes))))
+        def accepted(labels, cross):
+            steps = ((range(3), range(3), [classes.index(k) for k in labels]), ())
+            return [e["cls"] for e in decode.decisions(
+                trace, steps, entry, dict(self.model.setup, cross=cross), classes)]
+        seq = ["pinch", "index_click", "pinch"]
+        self.assertEqual(accepted(seq, 1.2), ["pinch", "pinch"])
+        self.assertEqual(accepted(seq, .6), seq)
+        self.assertEqual(accepted(["pinch"] * 3, .6), ["pinch", "pinch"])
+
+    def test_guard_expires_either_stream_and_requires_recovery(self):
+        for missing in (TYPE_EMG, TYPE_IMU):
+            resets = []
+            g = StreamGuard(lambda: resets.append(True), lambda: self.now)
+            def packet(kind):
+                return g.check(SimpleNamespace(kind=kind, ts_ms=self.now, count=12))
+            self.assertFalse(packet(TYPE_EMG))
+            self.assertTrue(packet(TYPE_IMU))
+            other = TYPE_EMG if missing == TYPE_IMU else TYPE_IMU
+            for _ in range(12):
+                self.now += 30
+                packet(other)
+                g.check()
+            self.assertFalse(g.ready)
+            self.assertEqual(resets, [True])
+            self.assertTrue(packet(missing))
+
+    def test_tcp_stop_stops_dispatch_in_same_batch(self):
+        listening = Event()
+        frames = []
+        def receive(frame):
+            frames.append(frame)
+            source.stop()
+        source = TcpSource("127.0.0.1", 0, receive, on_status=lambda _: listening.set())
+        source.start()
+        try:
+            self.assertTrue(listening.wait(2))
+            payload = struct.pack("<2sBBBBHQB", b"RK", 1, TYPE_EMG, 0, 0, 225, 240, 12)
+            with socket.create_connection(source.srv.getsockname(), timeout=2) as peer:
+                peer.sendall((payload + bytes(216)) * 2)
+                source.join(2)
+                self.assertFalse(source.is_alive())
+                self.assertEqual(len(frames), 1)
+        finally:
+            source.stop()
+
+    def test_repeated_packet_cannot_rearm_after_loss(self):
+        g = StreamGuard(lambda: None, lambda: self.now)
+        imu = SimpleNamespace(kind=TYPE_IMU, ts_ms=123, count=18)
+        g.check(imu)
+        for i in range(30):
+            self.now += 24
+            g.check(SimpleNamespace(kind=TYPE_EMG, ts_ms=self.now, count=12))
+            g.check(imu)
+            if i >= 13:
+                self.assertFalse(g.ready)
+
+    def test_heartbeat_neither_arms_nor_interrupts(self):
+        from rk_protocol import TYPE_HEARTBEAT
+        g = StreamGuard(lambda: None, lambda: self.now)
+        heartbeat = SimpleNamespace(kind=TYPE_HEARTBEAT, ts_ms=0, count=0)
+        g.check(SimpleNamespace(kind=TYPE_EMG, ts_ms=1, count=12))
+        self.assertFalse(g.check(heartbeat))
+        self.assertFalse(g.fresh())
+        self.assertTrue(g.check(SimpleNamespace(kind=TYPE_IMU, ts_ms=1, count=18)))
+        self.assertFalse(g.check(heartbeat))
+        self.assertTrue(g.fresh())
 
     def test_combined_pinch_after_index_is_not_a_duplicate(self):
         self.live.combined = True

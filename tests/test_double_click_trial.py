@@ -63,7 +63,19 @@ class DoubleClickTrialTests(unittest.TestCase):
         trial.offer_first(1., 1200)
         requests, _ = trial.step(lambda: 1500)
         single, = requests
+        self.assertEqual(single.origin, "timeout")
         self.assertEqual(single.pulse_times(), (1500,))
+
+    def test_rejections_accumulate_across_packets(self):
+        trial = self.make_trial(.1, 1.)
+        trial.offer_first(1., 1000)
+        for tick in trial.model.ticks:
+            trial.last_sample = 1 + tick * .024
+            requests, scores = trial.step(lambda: 995 + tick * 24)
+            self.assertEqual(len(scores), 1)
+            self.assertEqual(len(requests), int(tick == 14))
+        self.assertEqual(requests[0].origin, "f1")
+        self.assertIsNone(trial.pending)
 
     def test_disconnect_cancels_buffer(self):
         trial = self.make_trial(.8, 1.1)

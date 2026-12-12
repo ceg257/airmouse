@@ -125,7 +125,7 @@ class LeftClickArbiter:
                 state.first_deadline < wall_ms or (inclusive and state.first_deadline == wall_ms)
             )
             if expired_first:
-                self._settle(episode, wall_ms, 1, "f1")
+                self._settle(episode, wall_ms, 1, "timeout")
                 continue
             expired_early = state.early_deadline is not None and (
                 state.early_deadline < wall_ms or (inclusive and state.early_deadline == wall_ms)

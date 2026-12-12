@@ -108,12 +108,19 @@ class TcpSource(threading.Thread):
         self.on_frame = on_frame
         self.on_status = on_status or (lambda msg: None)
         self.on_connect = on_connect or (lambda: None)
-        self._stop = threading.Event()
+        self.stopped = threading.Event()
+        self.conn = None
         self.connected = False
         self.srv = None
 
     def stop(self):
-        self._stop.set()
+        self.stopped.set()
+        conn = self.conn
+        if conn is not None:
+            try:
+                conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
         try:
             if self.srv:
                 self.srv.close()
@@ -128,12 +135,17 @@ class TcpSource(threading.Thread):
         srv.settimeout(0.5)
         self.srv = srv
         self.on_status(f"[tcp] listening on {self.host}:{self.port}")
-        while not self._stop.is_set():
+        while not self.stopped.is_set():
             try:
                 conn, addr = srv.accept()
             except socket.timeout:
                 continue
             except OSError:
+                break
+            self.conn = conn
+            if self.stopped.is_set():
+                conn.close()
+                self.conn = None
                 break
             self.connected = True
             self.on_status(f"[tcp] rk_stream connected from {addr[0]}:{addr[1]}")
@@ -143,19 +155,22 @@ class TcpSource(threading.Thread):
             conn.settimeout(0.5)
             ras = RKReassembler()
             try:
-                while not self._stop.is_set():
+                while not self.stopped.is_set():
                     try:
                         chunk = conn.recv(65536)
                     except socket.timeout:
                         continue
-                    if not chunk:
+                    if not chunk or self.stopped.is_set():
                         break
                     for fr in ras.feed(chunk):
+                        if self.stopped.is_set():
+                            break
                         self.on_frame(fr)
             except OSError as e:
                 self.on_status(f"[tcp] recv error: {e}")
             finally:
                 self.connected = False
+                self.conn = None
                 try:
                     conn.close()
                 except OSError:
