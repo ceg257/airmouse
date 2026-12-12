@@ -1,6 +1,6 @@
-# 空鼠板端试用 · 滚轮版和拖拽版
+# 空鼠板端试用 · 单选方案和组合方案
 
-两个入口共用 F1 和食指双击权重。**每次只运行一个**。以下命令在 RK Linux 板上运行，要求原 F1 环境、X11、xdotool、可用的腕带推流和原光标校准文件。文件默认在 `~/airmouse/cursor/`，包括 `cursor_v3.py`、`cursor_rt.py` 和 `calib_v3.json`。目录不同可加 `--cursor-dir 路径`。
+方案一在启动时选择滚轮或拖拽。方案二在同一次使用中从滚轮转入拖拽。三个入口共用 F1 和食指双击权重。**每次只运行一个**。以下命令在 RK Linux 板上运行，要求原 F1 环境、X11、xdotool、可用的腕带推流和原光标校准文件。文件默认在 `~/airmouse/cursor/`，包括 `cursor_v3.py`、`cursor_rt.py` 和 `calib_v3.json`。目录不同可加 `--cursor-dir 路径`。
 
 ## 先准备
 
@@ -11,11 +11,14 @@
 "${AIRMOUSE_PYTHON:-python3}" -m pip install -r infer/requirements-double-click.txt
 bash run-scroll.sh --check
 bash run-drag.sh --check
+bash run-combined.sh --check
 ```
 
-两次都应打印 `check_ok` 和对应的 `pinch_mode`。这一步只查模型和 Python 推理依赖。连接、校准文件和桌面输出还需实测。先在空白文本编辑器或测试画布上试，远离删除按钮和重要文件。去掉下方命令的 `--click` 可以先看识别日志，此时光标仍会移动，按钮和滚轮不发送。
+每次都应打印 `check_ok` 和对应的 `pinch_mode`。这一步只查模型和 Python 推理依赖。连接、校准文件和桌面输出还需实测。先在空白文本编辑器或测试画布上试，远离删除按钮和重要文件。去掉下方命令的 `--click` 可以先看识别日志，此时光标仍会移动，按钮和滚轮不发送。
 
-## A · 滚轮版
+## 方案一 · 启动时二选一
+
+### 选滚轮
 
 ```bash
 bash run-scroll.sh --click 2>&1 | tee scroll.log
@@ -23,7 +26,7 @@ bash run-scroll.sh --click 2>&1 | tee scroll.log
 
 等到日志显示推流已连接。拇指和食指短捏一次进入滚轮，手腕上下移动滚动页面，再短捏一次恢复光标。沿用竖向滚轮。测双击前先退出滚轮。按 Ctrl+C 退出进程，再切换版本。
 
-## B · 拖拽版
+### 选拖拽
 
 ```bash
 bash run-drag.sh --click 2>&1 | tee drag.log
@@ -32,6 +35,19 @@ bash run-drag.sh --click 2>&1 | tee drag.log
 1. 光标对准可移动窗口的标题栏，停稳。食指和拇指短捏一次后放松，看到 `drag_down` 再移动。
 2. 手腕朝任意方向移动。手指不必保持捏合。先做 2–5 秒的拖动，停稳后再短捏一次，看到 `drag_up` 且 `reason=pinch` 才算正常释放。
 3. 尝试拖动滑块、画布和游戏对象。应用需要支持左键拖拽，普通网页可能只会选中文字。
+
+## 方案二 · 滚轮转拖拽
+
+```bash
+bash run-combined.sh --click 2>&1 | tee combined.log
+```
+
+1. 普通状态先测单击、双击和右键。把光标对准可拖动的对象，短捏一次进入滚轮。腕部上下移动会滚动内容，光标位置保持不动。
+2. 只想滚动时，再短捏一次直接退出。想拖动时，确认目标仍在光标下，停稳后**食指单击一次**。程序等单击和双击判定结束，只按下左键，日志出现 `drag_down` 和 `scroll_to_drag` 后即可往任意方向拖动。
+3. 再短捏一次松开，直接回普通状态。滚轮中识别为双击或右击时不发按键、不进入拖拽。无名指离合清除滚轮或拖动状态，解冻后回普通状态。
+4. 先按约 2 秒的动作间隔做 10 轮，再缩短间隔。F1 同类和跨类都有 1.2 秒冷却，捏合后立刻点食指可能被过滤。分别记录进入滚轮、转入拖拽、成功释放次数。提前释放选项只影响松手。
+
+## 两种方案的拖拽保护
 
 拖动期间不派发左右击和双击。无名指离合会先松开再冻结。正常松开后有 400 ms 防重复期，异常或提前释放后有 1.2 秒保护。默认最多按住 15 秒，可加 `--drag-timeout 25` 调整。超时、推流断开、任一路数据约 300 ms 无更新、异常时间跳变、推理重置和正常退出均有释放处理。
 
@@ -47,6 +63,8 @@ DISPLAY="${DISPLAY:-:0}" xdotool mouseup 1
 
 ```bash
 bash run-drag.sh --click --fast-release 2>&1 | tee drag-fast.log
+# 或者退出后测试组合方案
+bash run-combined.sh --click --fast-release 2>&1 | tee combined-fast.log
 ```
 
 该选项只允许提前松手。第一次已按下后，启动头和捏合分类分数先连续 3 窗回落，再连续 2 窗提示新捏合，距开始事件至少 480 ms 才提前释放，日志为 `reason=new_onset`。阈值尚待板测，480 ms 是允许判定的下限。请记录意外松开、未松开、捏合时光标偏移。提前释放失败时仍走普通 F1 和超时保护。

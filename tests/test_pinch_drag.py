@@ -45,6 +45,90 @@ class PinchTests(unittest.TestCase):
     def event(self, name="pinch"):
         self.live._event(dict(cls=name, t=self.now / 1000), lambda: True)
 
+    def settle(self, double=False):
+        pair = self.live.pair
+        if double:
+            self.assertTrue(pair.arbiter.confirm_double(pair.pending.episode, "f1", self.now))
+        else:
+            self.assertTrue(pair.arbiter.confirm_single(pair.pending.episode, self.now))
+        self.live.timer(lambda: True)
+
+    def test_combined_scroll_drag_release_then_double(self):
+        self.live.combined = True
+        modes = []
+        self.live.on_mode = lambda f, s: modes.append((f, s))
+        self.event()
+        self.assertTrue(self.live.scrolling)
+        self.advance(20)
+        self.event("index_click")
+        self.assertFalse(self.calls)
+        self.settle()
+        self.assertEqual(self.calls, [True])
+        self.assertEqual(modes, [(False, True), (False, False)])
+        self.advance(20)
+        self.event()
+        self.assertFalse(self.live.scrolling)
+        self.advance(20)
+        self.event("index_click")
+        self.settle(double=True)
+        self.assertEqual(self.calls, [True, False, (1, 2, 48)])
+
+    def test_combined_scroll_ignores_double_and_right(self):
+        self.live.combined = True
+        self.event()
+        self.advance(20)
+        self.event("index_click")
+        self.settle(double=True)
+        self.event("middle_click")
+        self.assertTrue(self.live.scrolling)
+        self.event()
+        self.assertFalse(self.live.scrolling)
+        self.assertFalse(self.calls)
+
+    def test_combined_pinch_after_index_is_not_a_duplicate(self):
+        self.live.combined = True
+        self.event()
+        self.advance(20)
+        self.event("index_click")
+        self.settle()
+        self.advance(3)
+        self.event()
+        self.assertEqual(self.calls, [True, False])
+        self.assertFalse(self.live.scrolling)
+
+    def test_combined_exit_cancels_pending_switch(self):
+        self.live.combined = True
+        self.event()
+        self.event("index_click")
+        self.event()
+        self.advance(5)
+        self.live.timer(lambda: True)
+        self.assertFalse(self.calls)
+        self.assertFalse(self.live.scrolling)
+
+    def test_combined_freeze_and_reset_exit_scroll(self):
+        self.live.combined = True
+        self.event()
+        self.event("clutch_thumb_ring")
+        self.event("clutch_thumb_ring")
+        self.assertFalse(self.live.scrolling)
+        self.event()
+        self.live.reset()
+        self.assertFalse(self.live.scrolling)
+        self.assertFalse(self.calls)
+
+    def test_combined_early_release_does_not_reenter_scroll(self):
+        self.live.combined = True
+        self.event()
+        self.advance(20)
+        self.event("index_click")
+        self.settle()
+        self.drag.release("new_onset")
+        self.advance(5)
+        self.event()
+        self.assertFalse(self.live.scrolling)
+        self.assertEqual(self.calls, [True, False])
+
     def test_click_interlock_and_release(self):
         self.event("index_click")
         self.assertIsNotNone(self.live.pair.pending)

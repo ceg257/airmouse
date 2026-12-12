@@ -43,7 +43,11 @@ def trace(kind, **fields):
 
 
 class TrialLive:
-    def __init__(self, model, pair, dispatch, interval, modes, clock=monotonic_ms, log=trace, drag=None):
+    def __init__(self, model, pair, dispatch, interval, modes, clock=monotonic_ms, log=trace,
+                 drag=None, combined=False):
+        if combined and drag is None:
+            raise ValueError("combined mode requires a drag switch")
+        self.combined = combined
         self.drag = drag
         self.model = model
         self.pair = pair
@@ -60,6 +64,8 @@ class TrialLive:
     def reset(self):
         if self.drag:
             self.drag.release("reset")
+        if self.combined and self.scrolling:
+            self._scroll(False)
         self.front = CaptureFeatures(self.model.cfg)
         self.history = deque(maxlen=150)
         self.pair.reset()
@@ -71,6 +77,25 @@ class TrialLive:
 
     def _blocked(self):
         return self.frozen or (self.drag is not None and self.drag.blocks_clicks)
+
+    def _scroll(self, enabled):
+        self.scrolling = enabled
+        self.on_mode(self.frozen, enabled)
+        self.log("scroll", active=enabled)
+
+    def _scroll_intent(self, request, current):
+        # Both the native down and the cursor mode change precede the next tick.
+        if request.count != 1:
+            self.log("scroll_double_ignored", episode=request.episode)
+            return
+        with self.drag.lock:
+            if self._blocked() or not current():
+                return
+            self.drag.toggle(int(request.episode) / 1000,
+                             lambda: current() and self._fresh(self.clock()))
+            if self.drag.active:
+                self._scroll(False)
+                self.log("scroll_to_drag", episode=request.episode)
 
     def _send(self, button, count, gap, current, anchor_ms=None):
         now = self.clock()
@@ -102,6 +127,9 @@ class TrialLive:
         for episode, prefix_ms, margin in scores:
             self.log("pair_score", episode=episode, prefix_ms=prefix_ms, margin=round(margin, 4))
         for request in requests:
+            if self.combined and self.scrolling:
+                self._scroll_intent(request, current)
+                return
             self.log("left_request", episode=request.episode, count=request.count,
                      gap_ms=request.gap_ms, requested_ms=request.wall_ms)
             self._send(1, request.count, request.gap_ms, current, anchor_ms=int(request.episode))
@@ -164,20 +192,30 @@ class TrialLive:
                 self.drag.release("freeze")
             self.frozen = not self.frozen
             self.pair.cancel(self.clock())
+            if self.combined:
+                self.scrolling = False
             self.on_mode(self.frozen, self.scrolling)
             self.log("freeze", active=self.frozen)
         elif label == "pinch" and self.pinch and not self.frozen:
             self.pair.cancel(self.clock())
-            if self.drag:
+            if self.combined:
+                with self.drag.lock:
+                    if self.drag.active:
+                        # The down gesture was index, so this pinch cannot be its duplicate.
+                        self.drag.release("pinch")
+                    elif not self._blocked() and current() and self._fresh(self.clock()):
+                        self._scroll(not self.scrolling)
+            elif self.drag:
                 self.drag.toggle(event["t"], lambda: current() and self._fresh(self.clock()))
             else:
-                self.scrolling = not self.scrolling
-                self.on_mode(self.frozen, self.scrolling)
-                self.log("scroll", active=self.scrolling)
+                self._scroll(not self.scrolling)
         elif self._blocked():
             self.log("click_blocked", label=label)
         elif label == "middle_click" and self.right:
             self.pair.cancel(self.clock())
+            if self.combined and self.scrolling:
+                self.log("click_blocked", label=label)
+                return
             self._send(3, 1, 0, current)
         elif label == "index_click" and not self.frozen and self._fresh(self.clock()):
             self.log("left_candidate", anchor_s=event["t"], host_ms=self.clock())
@@ -252,14 +290,14 @@ def main():
     parser.add_argument("--display", default=os.environ.get("DISPLAY", ":0"))
     parser.add_argument("--port", type=int, default=9001)
     parser.add_argument("--interval", type=float, default=1.0)
-    parser.add_argument("--pinch-mode", choices=("scroll", "drag"), default="scroll")
+    parser.add_argument("--pinch-mode", choices=("scroll", "drag", "combined"), default="scroll")
     parser.add_argument("--drag-timeout", type=float, default=15., help="最长按住秒数")
     parser.add_argument("--fast-release", action="store_true", help="实验性启动检测提前释放")
     args = parser.parse_args()
     if not 1 <= args.drag_timeout <= 120:
         parser.error("--drag-timeout must be 1..120 seconds")
-    if args.fast_release and args.pinch_mode != "drag":
-        parser.error("--fast-release requires drag mode")
+    if args.fast_release and args.pinch_mode == "scroll":
+        parser.error("--fast-release requires drag or combined mode")
     if not np.isfinite(args.interval) or args.interval <= 0:
         parser.error("--interval must be positive and finite")
     if args.click and not args.check and shutil.which("xdotool") is None:
@@ -310,7 +348,7 @@ def main():
         else:
             subprocess.run(["xdotool", "mouseup", "1"], check=True, timeout=1)
 
-    if args.pinch_mode == "drag":
+    if args.pinch_mode in ("drag", "combined"):
         cursor.drag = DragSwitch(cursor.dispatch_lock, left_button, monotonic_ms, trace,
                                  round(1000 * args.drag_timeout), args.fast_release)
 
@@ -337,7 +375,8 @@ def main():
             trace("click_command_returned", button=button, count=count, host_ms=monotonic_ms())
         return True
 
-    live = TrialLive(model, pair, dispatch, args.interval, (True, True, True), drag=cursor.drag)
+    live = TrialLive(model, pair, dispatch, args.interval, (True, True, True),
+                     drag=cursor.drag, combined=args.pinch_mode == "combined")
     gestures = TrialWorker(live, stop_source, cursor.mode)
     live.on_mode = gestures.change_mode
 

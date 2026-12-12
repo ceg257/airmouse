@@ -74,16 +74,20 @@ python infer/train.py --data "<数据集目录>" --out runs/exp1 `
 
 ## 板端试用（F1 环境）
 
-**[滚轮与拖拽试用步骤和测试清单](docs/pinch_trial.md)**。两个入口都支持食指单击和双击，任选一个。保留板端腕带推流，先退出旧鼠标程序。
+**[两种方案的试用步骤和测试清单](docs/pinch_trial.md)**。方案一在启动时选滚轮或拖拽，方案二在使用中切换。普通状态下都支持食指单击和双击。保留板端腕带推流，每次只运行一个入口，Ctrl+C 退出。
 
 ```bash
-# A · 短捏切换竖向滚轮
+# 方案一 · 选滚轮
 bash run-scroll.sh --check
 bash run-scroll.sh --click 2>&1 | tee scroll.log
 
-# B · 退出 A 后运行。短捏按住左键，再短捏释放
+# 方案一 · 选拖拽
 bash run-drag.sh --check
 bash run-drag.sh --click 2>&1 | tee drag.log
+
+# 方案二 · 短捏进滚轮，食指单击转拖拽，再短捏释放
+bash run-combined.sh --check
+bash run-combined.sh --click 2>&1 | tee combined.log
 ```
 
 去掉 `--click` 只移动光标并记录按钮请求。旧入口 `run-double-click.sh` 默认使用滚轮版。打包可运行 `bash tools/build_double_click_trial_bundle.sh`，文件在 dist/。
