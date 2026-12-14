@@ -3,6 +3,7 @@
 Timed cues can collect optional Space marks. Space-controlled target sessions
 save completed presses as ordinary start/end intervals in events.csv.
 """
+import re
 import json, logging, random, subprocess, sys, time
 from pathlib import Path
 from PySide6 import QtCore, QtWidgets as W
@@ -13,6 +14,16 @@ LOG = logging.getLogger('wave')
 SPACE_HINT = ('跟屏幕做即可，空格可不按。需要打点时，在「现在做」出现后，'
               '动作开始按下空格，动作结束松开。空格不控制倒计时。')
 SPACE_CONTROL_HINT = '准备好后，随动作按下空格，做完松开。松开后显示下一轮，没有倒计时。'
+
+BLOCKS = {
+    'click_still': ('同佩戴 · 静止单双击','target','index_click,index_double_click',30,2),
+    'click_move': ('同佩戴 · 移动单双击','target','index_click,index_double_click',30,2),
+    'cal_bg': ('多用户 · 背景校准','distractor','other_arm_move,other_wrist_turn,other_grip_adjust',1,20),
+    'cal_target': ('多用户 · 动作校准','target','',5,2),
+    'test_still': ('多用户 · 静止测试','target','',5,2),
+    'test_move': ('多用户 · 移动测试','target','index_click,index_double_click',10,2),
+    'test_bg': ('多用户 · 独立背景','distractor','other_arm_move,other_wrist_turn,other_grip_adjust,other_forearm_rotate',1,60),
+}
 
 class Cue(W.QLabel):
     painted = QtCore.Signal()
@@ -34,7 +45,18 @@ class Guide(W.QDialog):
         for title, key in [('目标手势','target'), ('常见干扰','distractor'),
                            ('明确静息','rest')]:
             self.mode.addItem(title,key)
+        for key, spec in BLOCKS.items():
+            self.mode.addItem(spec[0],key)
         lay.addWidget(self.mode)
+        row=W.QHBoxLayout()
+        self.identity=W.QLineEdit()
+        self.identity.setPlaceholderText('设置中的编号或输入 P02_wear01')
+        self.sixth=W.QLineEdit()
+        self.sixth.setPlaceholderText('可选第六类  英文码=中文动作说明')
+        row.addWidget(W.QLabel('受试者及佩戴'))
+        row.addWidget(self.identity)
+        row.addWidget(self.sixth)
+        lay.addLayout(row)
         self.timing=W.QComboBox()
         self.timing.addItem('定时引导（目标默认 2 / 2 / 3 秒）','timed')
         self.timing.addItem('空格控制（按下开始，松开结束）','space')
@@ -55,6 +77,7 @@ class Guide(W.QDialog):
         self.actions.textChanged.connect(self.update_plan)
         for field in [self.reps,*self.durations]:
             field.valueChanged.connect(self.update_plan)
+        self.sixth.textChanged.connect(self.update_plan)
         self.apply_preset()
         self.cue=Cue('开始前确认已连接，九通道波形正常'); self.cue.setWordWrap(True); self.cue.setStyleSheet('font-size:24px;padding:18px;color:#53d9c0'); lay.addWidget(self.cue)
         self.key_hint=W.QLabel(SPACE_HINT)
@@ -76,7 +99,7 @@ class Guide(W.QDialog):
         return self.mode.currentData()=='target' and self.timing.currentData()=='space'
 
     def update_plan(self):
-        count=len(self.action_codes())*self.reps.value()
+        count=(len(self.action_codes())+int(self.mode.currentData() in ('cal_target','test_still') and bool(self.sixth.text().strip())))*self.reps.value()
         self.timing.setEnabled(not self.active and self.mode.currentData()=='target')
         for field in self.durations:
             field.setEnabled(not self.active and not self.uses_space())
@@ -88,9 +111,17 @@ class Guide(W.QDialog):
                           '若做错或误做目标，可暂停并重做本次')
 
     def apply_preset(self):
-        if self.mode.currentData()!='target':
+        role=self.mode.currentData()
+        self.sixth.setEnabled(role in ('cal_target','test_still'))
+        if role!='target':
             self.timing.setCurrentIndex(0)
-        codes,repetitions,times=PRESETS[self.mode.currentData()]
+        if role in BLOCKS:
+            _,kind,codes,repetitions,duration=BLOCKS[role]
+            codes=codes.split(',') if codes else PRESETS[kind][0]
+            times=(2,duration,3)
+        else:
+            codes,repetitions,times=PRESETS[role]
+        self.actions.setReadOnly(role in BLOCKS)
         self.actions.setText(','.join(codes))
         self.reps.setValue(repetitions)
         for field,value in zip(self.durations,times):
@@ -98,7 +129,8 @@ class Guide(W.QDialog):
         self.update_plan()
 
     def lock_fields(self,locked):
-        for field in [self.mode,self.actions,self.reps]:
+        self.sixth.setEnabled(not locked and self.mode.currentData() in ('cal_target','test_still'))
+        for field in [self.mode,self.actions,self.reps,self.identity]:
             field.setEnabled(not locked)
         self.start.setEnabled(not locked)
         self.update_plan()
@@ -108,7 +140,7 @@ class Guide(W.QDialog):
         with e.lock:
             if not self.rec or e.recorder is not self.rec: return False
             payload=dict(trial=self.index+1,attempt=self.attempt,action=self.order[self.index],
-                         phase=self.phase,review='unreviewed',capture_mode=self.capture_mode,**extra)
+                         phase=self.phase,review='unreviewed',capture_mode=self.capture_mode,block_role=self.role,**extra)
             if self.uses_space():
                 prefix='space_'
             else:
@@ -218,8 +250,26 @@ class Guide(W.QDialog):
             if e.source=='REPLAY': raise ValueError('回放不能用于引导采集')
             if e.recorder: raise ValueError('请先结束当前保存，再开始独立引导记录')
             if any(w.thread.is_alive() for w in e.writers): raise ValueError('等待上一份文件写完')
-            self.capture_mode=self.mode.currentData()
+            self.role=self.mode.currentData()
+            self.capture_mode=BLOCKS[self.role][1] if self.role in BLOCKS else self.role
+            subject=self.identity.text().strip() or self.owner.config['subject']
+            if self.role in BLOCKS and not self.identity.text().strip():
+                raise ValueError('首次使用专用预设请填写受试者和佩戴编号，例如 P02_wear01')
+            if self.role in BLOCKS or self.role=='rest':
+                if not re.fullmatch(r'[A-Za-z][A-Za-z0-9]*_wear[0-9]+',subject):
+                    raise ValueError('编号示例 P02_wear01，每次摘戴请更新 wear')
             actions=self.action_codes()
+            self.extra={}
+            if self.role in BLOCKS:
+                expected=BLOCKS[self.role][2]
+                if actions != (expected.split(',') if expected else list(PRESETS[self.capture_mode][0])):
+                    raise ValueError('专用采集块的动作列表固定，自定义请选目标手势')
+            if self.role in ('cal_target','test_still') and self.sixth.text().strip():
+                code,_,hint=self.sixth.text().strip().partition('=')
+                if not re.fullmatch('[a-z][a-z0-9_]{1,40}',code) or code in actions or not hint.strip():
+                    raise ValueError('第六类需使用独立英文码=中文动作说明')
+                self.extra[code]=hint.strip()
+                actions.append(code)
             if not actions: raise ValueError('至少填写一种动作')
             allowed=PRESETS[self.capture_mode][0]
             if self.capture_mode=='target':
@@ -233,7 +283,8 @@ class Guide(W.QDialog):
             self.times=[w.value() for w in self.durations]; self.index=0; self.attempt=1; self.phase=0
             self.space_onset=None
             with e.lock:
-                e.start_record(self.owner.config['output'],self.owner.config['subject']); self.rec=e.recorder
+                e.start_record(self.owner.config['output'],subject); self.rec=e.recorder
+                self.rec.meta.update(protocol='pilot_v1',planned_order=self.order,block_role=self.role,extra_actions=self.extra)
                 self.space_initial_samples=e.counts[16]
             self.active=True; self.waiting=False
             self._install_key_filter(); self.setFocus()
@@ -253,7 +304,9 @@ class Guide(W.QDialog):
             self.status.setText(f'第 {self.index+1}/{len(self.order)} 轮 · 准备好后按下空格')
             return
         self.key_hint.setText(SPACE_HINT if self.capture_mode=='target' else '跟随屏幕提示，本模式无需空格。')
-        description=describe(action)
+        description=self.extra.get(action,describe(action))
+        if self.role in ('click_move','test_move'):
+            description='缓慢移动手腕，同时'+description
         self.cue.setText(['准备 · 保持当前姿势，等下一条提示：'+description,
                           '现在做 · '+description,
                           '结束动作，回到自然姿势'][phase])
@@ -362,7 +415,15 @@ class Guide(W.QDialog):
         if recorder.error:
             self.flash('录制写入失败：'+str(recorder.error),14)
             return
-        answer=self.ask('记录已保存',f'记录已保存到 {folder}。\n'
+        try:
+            report=recorder.quality
+            if not report:
+                raise ValueError('请检查日志后单独运行 session_qc.py')
+            summary=report['status']+' '+ ' / '.join(map(str,report['issues'][:3]))
+        except Exception as exc:
+            LOG.exception('quality check failed')
+            summary='质检未完成 '+str(exc)
+        answer=self.ask('记录已保存',f'自动质检 {summary}\n记录已保存到 {folder}。\n'
                         '回放会显示已完成的引导试次和有效的空格起止。现在打开回放核对吗？')
         if answer==W.QMessageBox.StandardButton.Yes:
             self.open_editor(folder)

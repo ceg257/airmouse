@@ -7,7 +7,8 @@ out="$root/dist/airmouse-double-click-trial-$stamp.tar.gz"
 mkdir -p "$root/dist"
 
 for f in \
-    run-scroll.sh run-drag.sh run-combined.sh infer/pinch_drag.py docs/pinch_trial.md \
+    docs/experiment_1214.md tools/evaluate_trial.py tools/trial_template.csv collect/01_单双击补采.md collect/02_多用户采集.md collect/session_qc.py collect/capture_protocol.py \
+    run-scroll.sh run-drag.sh run-combined.sh infer/pinch_drag.py infer/status_hud.py infer/decoder_trace.py docs/pinch_trial.md \
     run-double-click.sh \
     tools/run_double_click_trial.sh \
     docs/double_click_trial.md \
@@ -32,7 +33,8 @@ for f in \
 done
 
 tar --exclude='__pycache__' --exclude='*.pyc' -czf "$out" -C "$root" \
-    run-scroll.sh run-drag.sh run-combined.sh infer/pinch_drag.py docs/pinch_trial.md \
+    docs/experiment_1214.md tools/evaluate_trial.py tools/trial_template.csv collect/01_单双击补采.md collect/02_多用户采集.md collect/session_qc.py collect/capture_protocol.py \
+    run-scroll.sh run-drag.sh run-combined.sh infer/pinch_drag.py infer/status_hud.py infer/decoder_trace.py docs/pinch_trial.md \
     run-double-click.sh \
     tools/run_double_click_trial.sh \
     docs/double_click_trial.md \

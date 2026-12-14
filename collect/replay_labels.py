@@ -45,7 +45,7 @@ PALETTE = ['#ff5c8a', '#ffa94d', '#ffe066', '#a0e57c', '#66d9e8',
            '#b197fc', '#f68b6b', '#94d82d', '#f783ac', '#63e6be']
 GUIDE_START = 'guide_cue_painted'
 MANUAL_CLOSE = ('end', 'auto_end', 'interrupted')
-TARGET_COLORS = {'index_click':'#ff5c8a', 'middle_click':'#a0e57c', 'pinch':'#ffe066',
+TARGET_COLORS = {'index_double_click':'#ae94ff','index_click':'#ff5c8a', 'middle_click':'#a0e57c', 'pinch':'#ffe066',
                  'clutch_thumb_ring':'#f783ac', 'clutch_three_open':'#94d82d'}
 
 

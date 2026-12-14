@@ -39,7 +39,9 @@ def monotonic_ms():
 
 
 def trace(kind, **fields):
-    print(json.dumps({"event": kind, **fields}, ensure_ascii=False), flush=True)
+    fields.setdefault('host_ms', monotonic_ms())
+    fields.setdefault('unix_ms', time.time_ns() // 1_000_000)
+    print(json.dumps({"event": kind, **fields}, ensure_ascii=False, default=str), flush=True)
 
 
 class StreamGuard:
@@ -66,7 +68,11 @@ class StreamGuard:
         if frame is not None and frame.kind not in (TYPE_EMG, TYPE_IMU):
             return False
         with self.lock:
+            now = self.clock()
             lost = self.ready and not self.fresh()
+            reason = "silence" if lost else "device_gap"
+            packet_kind = getattr(frame, "kind", None)
+            delta = None
             if frame is not None:
                 previous = self.stamps.get(frame.kind)
                 if previous is not None:
@@ -78,9 +84,11 @@ class StreamGuard:
                             return False
                         frame = None
                 if frame is not None and frame.kind == TYPE_EMG and frame.count != 12:
+                    reason = "packet_shape"
                     lost |= self.ready
                     frame = None
             if lost:
+                ages = {str(k): now - t for k,t in self.last.items()}
                 # Keep the last device stamps across a silent interval. Replaying
                 # the same stale packet must not reactivate either stream.
                 self.last.clear()
@@ -90,6 +98,7 @@ class StreamGuard:
             self.ready = self.fresh()
         # Never take the cursor/worker locks while holding the guard lock.
         if lost:
+            trace("stream_reset", cause=reason, packet_kind=packet_kind, gap_ms=delta, age_ms=ages)
             self.reset()
         return self.ready
 
@@ -113,11 +122,15 @@ class TrialLive:
         self.onset_index = DETECTION_CLASSES.index("index_click")
         self.reset()
 
-    def reset(self):
+    def reset(self, cause="reset", **fields):
+        if getattr(self, 'last_stamp', None) is not None:
+            self.log("pipeline_reset", cause=cause, **fields)
         if self.drag:
-            self.drag.release("reset")
+            self.drag.release(cause)
         if self.scrolling:
             self._scroll(False)
+        if hasattr(self.model,"reset_trace"):
+            self.model.reset_trace()
         self.front = CaptureFeatures(self.model.cfg)
         self.history = deque(maxlen=150)
         self.pair.reset()
@@ -176,6 +189,9 @@ class TrialLive:
     def timer(self, current):
         now = self.clock()
         if not current() or self._blocked() or not self._fresh(now):
+            if self.pair.pending is not None:
+                self.log("candidate_cancel", episode=self.pair.pending.episode,
+                         reason="stale_or_mode_change")
             self.pair.cancel(now)
             return
         requests, scores = self.pair.step(self.clock)
@@ -196,13 +212,13 @@ class TrialLive:
         if not current():
             return
         if self.clock() - received_ms > SILENCE_MS:
-            self.reset()
+            self.reset("queue_delay", wait_ms=self.clock()-received_ms)
             return
         if self.last_stamp is not None and not 0 < frame.ts_ms - self.last_stamp <= device["gap_ms"]:
-            self.reset()
+            self.reset("emg_gap", gap_ms=frame.ts_ms-self.last_stamp)
         raw = frame.data[:, :frame.count].T
         if raw.shape != (12, 9):
-            self.reset()
+            self.reset("packet_shape")
             self.log("unexpected_emg_packet", shape=list(raw.shape))
             return
         self.last_stamp, self.last_packet_ms = frame.ts_ms, received_ms
@@ -232,7 +248,11 @@ class TrialLive:
         if len(self.history) >= 20 and self.new_windows >= 6:
             self.new_windows = 0
             stamps, coarse, fine = map(np.asarray, zip(*self.history))
-            for event in self.model.events(coarse, fine, stamps, self.samples / hz):
+            start = self.clock()
+            events = self.model.events(coarse, fine, stamps, self.samples / hz)
+            self.log("inference", sample_s=round(stamp,3), wait_ms=start-received_ms,
+                     compute_ms=self.clock()-start)
+            for event in events:
                 if not current():
                     return
                 if event["t"] > self.processed:
@@ -242,6 +262,7 @@ class TrialLive:
 
     def _event(self, event, current):
         label = event["cls"]
+        self.log("gesture", label=label, anchor_s=event["t"], confidence=event.get("prob"))
         if label == "clutch_thumb_ring" and self.clutch:
             if self.drag:
                 self.drag.release("freeze")
@@ -309,7 +330,8 @@ class TrialWorker(GestureWorker):
                 if reset_modes:
                     self.live.frozen = self.live.scrolling = False
                 if generation != applied:
-                    self.live.reset()
+                    self.live.reset("session_change" if reset_modes else "queue_overflow",
+                                    generation=generation, queued=len(self.pending))
                     applied = generation
                 def current():
                     return self.current(generation)
@@ -327,19 +349,33 @@ class TrialWorker(GestureWorker):
                 self.live.drag.release("worker_exit")
 
 
+def wheel_delta(axis, dx, dy):
+    # X11 up increases volume. Rightward motion should increase it too.
+    return {"vertical": dy, "horizontal": dx, "slider": -dx}[axis]
+
+
 class TrialCursor(CursorOutput):
     def __init__(self, *args):
         self.dispatch_lock = RLock()
         self.drag = None
         self.enabled = lambda: True
+        self.last_mode = None
+        self.notify = lambda mode: None
         super().__init__(*args)
 
     def tick(self, now):
         with self.dispatch_lock:
             if self.drag:
                 self.drag.check()
-            if self.enabled():
+            online = self.enabled()
+            if online:
                 super().tick(now)
+            mode = ("WAIT" if not online else "FROZEN" if self.frozen else
+                    "DRAG" if self.drag and self.drag.active else
+                    "SCROLL" if self.scrolling else "MOVE")
+            if mode != self.last_mode:
+                self.last_mode = mode
+                self.notify(mode)
 
 
 def main():
@@ -351,6 +387,8 @@ def main():
     parser.add_argument("--cursor-dir", type=Path, default=Path.home() / "airmouse" / "cursor")
     parser.add_argument("--display", default=os.environ.get("DISPLAY", ":0"))
     parser.add_argument("--port", type=int, default=9001)
+    parser.add_argument("--wheel", choices=["vertical","horizontal","slider"], default="vertical")
+    parser.add_argument("--hud", action="store_true", help="显示桌面状态角标，需要 tkinter")
     parser.add_argument("--interval", type=float, default=1.0)
     parser.add_argument("--pinch-mode", choices=("scroll", "drag", "combined"), default="scroll")
     parser.add_argument("--drag-timeout", type=float, default=15., help="最长按住秒数")
@@ -371,8 +409,10 @@ def main():
     torch.set_num_threads(1)
     pair = BufferedLeftClick(SpectralPairModel(args.pair_model))
     model = ReplayModel("f1")
+    from decoder_trace import install
     if args.short_cross:
         model.setup = dict(model.setup, cross=.6)
+    model.reset_trace = install(model, trace)
     cooldown = dict(cross_s=model.setup["cross"], same_s=model.setup["same"])
     if args.check:
         trace("check_ok", emg_hz=model.cfg["device"]["emg_hz"], ticks=pair.model.ticks,
@@ -387,6 +427,12 @@ def main():
     sink = make_sink("xtest", args.display)
 
     class TrialMapper(MapperV3):
+        def step(self, *values):
+            dx, dy, a, b = super().step(*values)
+            if cursor.scrolling:
+                dy = wheel_delta(args.wheel, dx, dy)
+            return dx, dy, a, b
+
         def _dz(self, value):
             return smooth_deadzone(value, self.dz, 2.)
 
@@ -403,13 +449,30 @@ def main():
     button_event.argtypes = [c_void_p, c_uint, c_int, c_ulong]
 
     def wheel(direction):
+        button = (7 if direction > 0 else 6) if args.wheel == "horizontal" else (5 if direction > 0 else 4)
+        trace("wheel", button=button, native=args.click, axis=args.wheel)
         if args.click and not stopping.is_set():
-            button = 5 if direction > 0 else 4
             button_event(sink.dp, button, 1, 0)
             button_event(sink.dp, button, 0, 0)
             sink.x11.XFlush(sink.dp)
 
     cursor = TrialCursor(make_mapper, sink, wheel, model.cfg["device"]["imu_hz"], 100., 80., stop_source)
+
+    hud = None
+    if args.hud:
+        hud = subprocess.Popen([sys.executable, str(Path(__file__).with_name("status_hud.py"))],
+                               stdin=subprocess.PIPE, text=True)
+    def notify(mode):
+        nonlocal hud
+        trace("mode", state=mode, axis=args.wheel)
+        if hud is not None:
+            try:
+                hud.stdin.write(mode+"\n")
+                hud.stdin.flush()
+            except OSError:
+                trace("hud_unavailable")
+                hud = None
+    cursor.notify = notify
 
     def left_button(down):
         if down and stopping.is_set():
@@ -419,6 +482,7 @@ def main():
         if button_event(sink.dp, 1, int(down), 0):
             sink.x11.XFlush(sink.dp)
         elif down:
+            trace("dispatch_failed", action="drag_down")
             raise RuntimeError("XTest left down failed")
         else:
             subprocess.run(["xdotool", "mouseup", "1"], check=True, timeout=1)
@@ -442,7 +506,8 @@ def main():
                     return False
                 try:
                     subprocess.run(command, check=True, timeout=2)
-                except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                    trace("dispatch_failed", button=button, count=count, error=str(exc))
                     try:
                         subprocess.run(["xdotool", "mouseup", str(button)], check=False, timeout=.5)
                     except (OSError, subprocess.TimeoutExpired):
@@ -487,7 +552,7 @@ def main():
         trace("stream", message=message)
 
     source = TcpSource("127.0.0.1", args.port, on_frame, on_status=status, on_connect=reset)
-    trace("trial_started", native=args.click, port=args.port, decision_cap_ms=pair.model.cap_ms,
+    trace("trial_started", wheel=args.wheel, native=args.click, port=args.port, decision_cap_ms=pair.model.cap_ms,
           pinch_mode=args.pinch_mode, fast_release=args.fast_release, pid=os.getpid(), **cooldown)
     # Let the receive loop unwind normally, including the release path.
     for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
@@ -507,6 +572,8 @@ def main():
         finally:
             gestures.close()
             cursor.close()
+            if hud is not None:
+                hud.stdin.close()
             if cursor.drag:
                 cursor.drag.release("shutdown")
     for worker in (gestures, cursor):

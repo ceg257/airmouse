@@ -95,6 +95,18 @@ class Recorder:
             try: self.save_meta()
             except Exception as exc: self.error = str(exc); LOG.exception('metadata finalize failed')
 
+            # Screen closed files outside the GUI thread, including interrupted runs.
+            try:
+                from session_qc import audit
+                self.quality = audit(self.path)
+                temp = self.path/'quality.tmp'
+                temp.write_text(json.dumps(self.quality, ensure_ascii=False, indent=2,
+                                           allow_nan=False), encoding='utf-8')
+                temp.replace(self.path/'quality.json')
+            except Exception:
+                LOG.exception('session quality report failed')
+                self.quality = None
+
 class Engine:
     def __init__(self, port=9002, rates=None, source='RK_TCP', replay=None):
         self.port = port; self.rates = rates or {16:500,17:200}; self.source = source; self.replay = replay
