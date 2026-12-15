@@ -24,6 +24,7 @@ def main():
         g.identity.setText("Pilot03_wear02")
         g.sixth.setText("custom_test=测试动作")
         for role,n in zip(BLOCKS,[60,60,3,30,30,20,4]):
+            g.task.setCurrentIndex(g.task.findData("click" if role.startswith("click") else "multi"))
             g.mode.setCurrentIndex(g.mode.findData(role))
             feed()
             g.begin()
