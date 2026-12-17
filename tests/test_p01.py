@@ -21,6 +21,22 @@ class TestP01(unittest.TestCase):
         for x in [click]*60 + [bg]*2 + [click]*20:
             self.assertIsNone(r.step(x))
 
+    def test_recall(self):
+        from p01_tcn import ClickRecall
+        r = ClickRecall()
+        bg = np.eye(6)[0]
+        weak = np.array([.2,.8,0,0,0,0])
+        self.assertIsNone(r.step_pair(bg, weak))
+        self.assertEqual(r.step_pair(bg, weak)[0], 1)
+        for _ in range(29):
+            self.assertIsNone(r.step_pair(weak, bg))
+        self.assertEqual(r.step_pair(weak, bg)[0], 1)
+        net = P01(recall=True)
+        for i in range(55):
+            self.assertIsNone(net.push(np.zeros((12,9)), i*.024))
+        net.reset()
+        self.assertIsNone(net.quiet.value)
+
     def test_fixed(self):
         r = Rearm(fixed720=True)
         click, bg = np.eye(6)[1], np.eye(6)[0]

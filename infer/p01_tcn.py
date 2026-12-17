@@ -58,10 +58,33 @@ class Rearm:
             return k
 
 
+class ClickRecall(Rearm):
+    def __init__(self):
+        super().__init__(True)
+
+    def step_pair(self, p, quiet):
+        # Preserve strong primary classifications. Rescue only weak click candidates.
+        k = int(np.argmax(p))
+        score = float(p[k])
+        if not (k >= 3 and score >= .90):
+            j = 1 + int(np.argmax(quiet[1:3]))
+            if quiet[j] >= .75 and quiet[j] > max(p[1:3]):
+                k, score = j, float(quiet[j])
+        click = k in (1, 2)
+        valid = k and score >= (.75 if click else .90)
+        self.age += 1
+        self.run = (self.run + 1 if self.cls == k else 1) if valid else 0
+        self.cls = k
+        if self.age >= 30 and self.run >= (2 if click else 3):
+            self.age = 0
+            return k, score
+
+
 class P01:
     cfg = {"device": {"emg_hz": 500, "imu_hz": 200, "gap_ms": 60}, "classes": CLASSES}
 
-    def __init__(self, fixed720=False):
+    def __init__(self, fixed720=False, recall=False):
+        self.recall = recall
         self.fixed720 = fixed720
         self.nets = []
         for seed in (23, 43, 73):
@@ -76,6 +99,10 @@ class P01:
 
     def reset(self):
         self.decoder = Rearm(self.fixed720)
+        if self.recall:
+            from quiet_baseline import QuietBaseline
+            self.quiet = QuietBaseline()
+            self.decoder = ClickRecall()
         self.history = deque(maxlen=48)
         self.zi = np.zeros((2, 9))
 
@@ -85,10 +112,22 @@ class P01:
         x = x.astype('f')
         feature = np.concatenate([v.std(0) for v in (x, np.diff(x, axis=0), np.diff(x, n=2, axis=0))])
         self.history.append(np.log1p(feature))
+        if self.recall:
+            ref = self.quiet.step(self.history[-1])
         if len(self.history) < 48:
             return
         w = torch.from_numpy(np.stack(self.history).T.copy())[None]
-        w = (w - w[:, :, :12].mean(2, keepdim=True)).clamp(-4, 5)
+        relative = (w - w[:, :, :12].mean(2, keepdim=True)).clamp(-4, 5)
+        if self.recall:
+            stable = (w - torch.from_numpy(ref)[None, :, None]).clamp(-4, 5)
+            both = torch.cat([relative, stable])
+            probs = torch.stack([net(both).softmax(1) for net in self.nets]).mean(0).numpy()
+            result = self.decoder.step_pair(*probs)
+            if result:
+                k, score = result
+                return dict(t=stamp, cls=CLASSES[k], prob=score)
+            return
+        w = relative
         p = torch.stack([net(w).softmax(1) for net in self.nets]).mean(0)[0].numpy()
         k = self.decoder.step(p)
         if k:

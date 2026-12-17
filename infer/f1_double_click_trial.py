@@ -426,7 +426,10 @@ def main():
                         help="组合版实验：跨类冷却 600ms，同类保持 1200ms")
     parser.add_argument("--p01", action="store_true", help="P01 TCN with direct double click")
     parser.add_argument("--fixed720", action="store_true", help="P01 fixed 720 ms fallback")
+    parser.add_argument("--click-recall", action="store_true", help="P01 enhanced index clicks")
     args = parser.parse_args()
+    if args.click_recall:
+        args.fixed720 = True
     if args.fixed720 and not args.p01:
         parser.error("--fixed720 requires --p01")
     if args.p01 and (args.fast_release or args.short_cross):
@@ -444,8 +447,8 @@ def main():
     torch.set_num_threads(1)
     if args.p01:
         from p01_tcn import P01
-        model, pair = P01(args.fixed720), None
-        cooldown = dict(profile="p01", min_ms=720 if args.fixed720 else 288,
+        model, pair = P01(args.fixed720, recall=args.click_recall), None
+        cooldown = dict(profile="p01-recall" if args.click_recall else "p01", min_ms=720 if args.fixed720 else 288,
                         background_frames=0 if args.fixed720 else 3,
                         interval_ms=round(args.interval * 1000))
     else:
