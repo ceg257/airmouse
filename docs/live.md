@@ -2,7 +2,43 @@
 
 用来排查“食指点了五次，只响应了一次”。同一条手环数据同时供鼠标推理和本地记录使用。游戏会记录浏览器实际收到的按键、命中对象和操作结果。**本版会真实移动和点击鼠标**，请先关闭可能误操作的窗口，并让佩戴者知晓会保存肌电、IMU 和游戏操作。
 
-## 48 ms 调度版实机复测
+## PinchGuard 新版部署
+
+在 GitHub 打开 [P01-PinchGuard.tar.gz](https://github.com/ceg257/airmouse/blob/experiment/airmouse-1214/packages/P01-PinchGuard.tar.gz)，点 **Download raw file**，传到鲁班猫主目录。使用原有 Python 环境、桌面与校准文件。先停旧 4 号和 6 号，保留 2 号。无需安装下面的旧包。
+
+**4 号窗口**首次解压并检查。确认输出包含 `pinch_guard` 为 true 和 `stride_ms` 为 48。
+
+```bash
+mkdir -p ~/p01-guard
+tar -xzf ~/P01-PinchGuard.tar.gz -C ~/p01-guard
+cd ~/p01-guard/diagnostic
+bash run-p01-recall.sh --pinch-mode combined --check
+bash run-diagnostic.sh recall
+```
+
+**5 号窗口**照常向 127.0.0.1:9001 推流，只运行一份。放松两秒，确认光标能动。
+
+**6 号窗口**启动包内游戏。
+
+```bash
+cd ~/p01-guard/diagnostic
+bash run-diagnostic.sh game
+```
+
+**操作约定**。普通模式下单击、双击正常发送。短捏一次切到滚轮，再捏一次可退出。滚轮中食指单击或双击均只按下一次左键开始拖拽，不发送桌面双击。拖拽中捏合松开，普通点击不占释放冷却。安全超时、断流释放仍有效。以上新规则只对 P01 的 recall + combined 生效。
+
+**没有键盘时**先做 5 轮捏合进出滚轮。再做 5 轮捏合进滚轮、食指单击拖拽、保持约 3 秒、捏合松开，换食指双击再测 5 轮。最后在普通模式测单击和双击。组间停 5 秒，记下异常的大概时间。若发生意外拖动，先停止操作并退出 4 号。
+
+**导出**。关游戏，先在 6 号再到 4 号按 Ctrl+C，等程序退出后运行以下命令，私下发回压缩包。
+
+```bash
+cd ~/p01-guard/diagnostic
+bash run-diagnostic.sh export
+```
+
+**诊断**。预期日志有 `scroll_to_drag.count`（1 或 2）、`drag_up.reason` 和 `pinch_rescue`（触发补救时）。当历史参考连续 3 个评分帧给出至少 0.90 的捏合分数，且同期窗口分数最高至少 0.50，在随后 600 ms 内遇到点击候选时优先捏合。评分间隔超过 85 ms、模式变化或失效会清除相关证据。720 ms 冷却期间不积累补救证据。上述数值是试用参数，需留意真双击被拦和拖拽提前松开。回退使用下方原 Stable48 包。
+
+## 旧版 Stable48 实机复测
 
 收到单独的 `P01-stable48.tar.gz` 时，请用下面的命令安装到新目录，跳过第一节中的旧包下载和解压。保留原有 Python 环境、光标校准文件和桌面设置。后面各终端的目录统一换为 `~/p01-stable48/diagnostic`。
 

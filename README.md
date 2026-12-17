@@ -1,8 +1,8 @@
 # AirMouse
 
-**P01 实机复测** · [下载 Stable48（含星际打捞）](packages/P01-stable48.tar.gz) · [安装、测试和日志导出](docs/live.md) · [旧诊断包](packages/P01-SpaceSalvage-live.tar.gz)
+**P01 捏合与拖拽修复版** · [下载 PinchGuard（含星际打捞）](packages/P01-PinchGuard.tar.gz) · [安装和复测](docs/live.md) · [回退 Stable48](packages/P01-stable48.tar.gz) · [原诊断包](packages/P01-SpaceSalvage-live.tar.gz)
 
-打开新版文件后点 Download raw file。解压后在 `~/p01-stable48/diagnostic` 启动 `bash run-diagnostic.sh recall`，沿用原推流，再从同一目录运行 `bash run-diagnostic.sh game`。
+打开新版文件后点 Download raw file。新版沿用 48 ms 调度，在组合模式下用两路证据保护捏合。滚轮中食指单击或双击都能开始拖拽。用 `bash run-diagnostic.sh recall` 启动。
 
 实验分支使用 [板端滚轮、状态和评估说明](docs/experiment_1214.md)、[单双击补采](collect/01_单双击补采.md) 和 [多用户采集](collect/02_多用户采集.md)。原始演示版固定在 f4c63ec。
 

@@ -62,7 +62,37 @@ class ClickRecall(Rearm):
     def __init__(self):
         super().__init__(True)
 
-    def step_pair(self, p, quiet):
+        self.mode = None
+        self.pinch_votes = deque(maxlen=3)
+        self.clear_evidence()
+
+    def clear_evidence(self):
+        self.pinch_votes.clear()
+        self.pinch_until = -1.
+        self.support = 0.
+        self.last_score = None
+        self.run = 0
+        self.cls = -1
+
+    def step_pair(self, p, quiet, mode=None, stamp=None):
+        self.reason = None
+        if mode is not None:
+            if mode != self.mode or (self.last_score is not None and
+                                     not 0 < stamp - self.last_score <= .085):
+                self.clear_evidence()
+            self.mode = mode
+            self.last_score = stamp
+            # The quiet branch alone must never toggle a mode. Require a
+            # sustained burst, corroborated by the primary window in that burst.
+            # Do not carry the previous command's tail into the next click.
+            if self.age + 1 >= 30 and quiet[4] >= .90:
+                self.pinch_votes.append(float(p[4]))
+                if len(self.pinch_votes) == 3 and max(self.pinch_votes) >= .50:
+                    self.pinch_until = stamp + .60
+                    self.support = max(self.pinch_votes)
+            else:
+                self.pinch_votes.clear()
+
         # Preserve strong primary classifications. Rescue only weak click candidates.
         k = int(np.argmax(p))
         score = float(p[k])
@@ -76,6 +106,19 @@ class ClickRecall(Rearm):
         self.run = (self.run + 1 if self.cls == k else 1) if valid else 0
         self.cls = k
         if self.age >= 30 and self.run >= (2 if click else 3):
+            if mode is not None:
+                if click and stamp <= self.pinch_until:
+                    self.reason = dict(rule="pinch_before_click", original=CLASSES[k],
+                                       window_peak=self.support, click_score=score)
+                    k, score = 4, self.support
+                # An unusable click must not restart the release cooldown.
+                if ((mode == "DRAG" and k in (1,2,3)) or
+                        (mode == "SCROLL" and k == 3) or
+                        (mode == "FROZEN" and k != 5) or
+                        (mode == "BLOCKED" and k != 5)):
+                    self.run = 0
+                    return
+                self.clear_evidence()
             self.age = 0
             return k, score
 
@@ -118,6 +161,8 @@ class P01:
         self.skipped += 1
         self.decoder.age += 1
         if self.skipped >= 3 or stage == "expired":
+            if self.recall:
+                self.decoder.clear_evidence()
             self.decoder.run = self.decoder.idle = 0
             self.decoder.cls = -1
 
@@ -130,7 +175,7 @@ class P01:
             relative = torch.cat([relative, stable])
         return torch.stack([net(relative).softmax(1) for net in self.nets]).mean(0).numpy()
 
-    def push(self, raw, stamp, *, catch_up=False, valid=None):
+    def push(self, raw, stamp, *, catch_up=False, valid=None, mode=None):
         self.scores = None
         x, self.zi = lfilter(*self.ba, raw, axis=0, zi=self.zi)
         x = x.astype('f')
@@ -152,10 +197,13 @@ class P01:
         self.stage = "scored"
         self.scores = probs.tolist()
         if self.recall:
-            result = self.decoder.step_pair(*probs)
+            result = self.decoder.step_pair(*probs, mode=mode, stamp=stamp)
             if result:
                 k, score = result
-                return dict(t=stamp, cls=CLASSES[k], prob=score)
+                event = dict(t=stamp, cls=CLASSES[k], prob=score)
+                if self.decoder.reason:
+                    event.update(self.decoder.reason)
+                return event
         else:
             k = self.decoder.step(probs[0])
             if k:

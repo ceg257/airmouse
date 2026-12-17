@@ -8,6 +8,6 @@ export SALVAGE_OUT="$stage/diagnostic/SpaceSalvage"
 AIRMOUSE_BUNDLE="$stage/model.tar.gz" bash tools/build_double_click_trial_bundle.sh
 tar xzf "$stage/model.tar.gz" -C "$stage/diagnostic"
 tar czf "$stage/P01-SpaceSalvage-live.tar.gz" -C "$stage" diagnostic
-target="${LIVE_PACKAGE:-packages/P01-stable48.tar.gz}"
+target="${LIVE_PACKAGE:-packages/P01-PinchGuard.tar.gz}"
 cp "$stage/P01-SpaceSalvage-live.tar.gz" "$target"
 echo "$target"

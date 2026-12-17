@@ -131,3 +131,77 @@ class TestP01(unittest.TestCase):
         live.push(frame(55))
         self.assertIn('pipeline_reset',logs)
         self.assertEqual(len(net.history),1)
+
+    def test_combined_pinch_evidence(self):
+        from p01_tcn import ClickRecall
+        eye = np.eye(6)
+        def play(mode, target=2, support=.65, votes=3, silence=0, switch=None):
+            dec = ClickRecall()
+            seq = [(eye[0]*(1-support)+eye[4]*support, eye[4])]*votes
+            seq += [(eye[0], eye[0])]*silence
+            seq += [(eye[target],eye[target])]*2
+            results = []
+            for i,(p,q) in enumerate(seq):
+                current = switch if switch and i >= votes else mode
+                r = dec.step_pair(p,q,current,i*.048)
+                if r:
+                    results.append(r[0])
+            return results
+        for mode in ('MOVE','SCROLL','DRAG'):
+            for k in (1,2):
+                self.assertEqual(play(mode,k),[4])
+                self.assertEqual(play(mode,k,support=.1),[] if mode=='DRAG' else [k])
+        self.assertEqual(play('MOVE',votes=2),[2])
+        self.assertEqual(play('MOVE',silence=14),[2])
+        self.assertEqual(play('SCROLL',switch='DRAG'),[])
+        self.assertEqual(play('FROZEN'),[])
+        self.assertEqual(play('BLOCKED'),[])
+
+    def test_invalid_drag_click_does_not_consume_release(self):
+        from p01_tcn import ClickRecall
+        d = ClickRecall()
+        a = np.eye(6)
+        out = []
+        for i,k in enumerate([2,2,4,4,4]):
+            result = d.step_pair(a[k],a[k],'DRAG',i*.048)
+            if result:
+                out.append(result[0])
+        self.assertEqual(out,[4])
+
+    def test_combined_double_drags_once_and_rescued_pinch_releases(self):
+        from types import SimpleNamespace
+        now = [1000]
+        clock = lambda: now[0]
+        buttons, clicks, logs = [], [], []
+        def log(event, **fields):
+            logs.append(event)
+        drag = DragSwitch(RLock(),buttons.append,clock,log)
+        model = P01(recall=True,stride=2)
+        live = TrialLive(model,None,lambda *a: clicks.append(a),.25,(True,True,True),clock,log,drag,True)
+        def packet(i,k):
+            now[0] += 24
+            for imu in [False,True]:
+                drag.packet(imu,now[0])
+            model._predict = lambda ref: np.eye(6)[[k,k]] if k>=0 else np.array([[.35,0,0,0,.65,0],np.eye(6)[4]])
+            live.push(SimpleNamespace(data=np.zeros((9,12)),count=12,ts_ms=i*24))
+        for i,k in enumerate([0]*47+[4]*5+[0]*30+[2]*5+[0]*30+[-1]*7+[2]*5):
+            packet(i,k)
+        self.assertEqual(buttons,[True,False])
+        self.assertEqual(clicks,[])
+        self.assertEqual(logs.count("scroll_to_drag"),1)
+        self.assertIn("pinch_rescue",logs)
+        self.assertFalse(live.scrolling or drag.active)
+
+    def test_pinch_tail_cannot_cancel_scroll_to_drag(self):
+        from p01_tcn import ClickRecall
+        a = np.eye(6)
+        dec = ClickRecall()
+        for i in range(3):
+            result = dec.step_pair(a[4],a[4],"MOVE",i*.024)
+        self.assertEqual(result[0],4)
+        for i in range(1,31):
+            p,q = (.65*a[4]+.35*a[0],a[4]) if i<20 else (a[0],a[0])
+            if i>=29:
+                p=q=a[2]
+            result = dec.step_pair(p,q,"SCROLL",(i+2)*.024)
+        self.assertEqual(result[0],2)

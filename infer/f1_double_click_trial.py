@@ -174,22 +174,35 @@ class TrialLive:
         self.on_mode(self.frozen, enabled)
         self.log("scroll", active=enabled)
 
+    def _p01_mode(self):
+        if not (self.combined and self.pair is None and self.model.recall):
+            return None
+        if self.frozen:
+            return "FROZEN"
+        if self.drag.active:
+            return "DRAG"
+        if self.drag.blocks_clicks:
+            return "BLOCKED"
+        return "SCROLL" if self.scrolling else "MOVE"
+
     def _scroll_intent(self, request, current):
         # Both the native down and the cursor mode change precede the next tick.
-        if request.count != 1:
+        combined_double = (request.origin == "p01" and request.count == 2
+                           and self._p01_mode() == "SCROLL")
+        if request.count != 1 and not combined_double:
             self.log("scroll_double_ignored", episode=request.episode)
             return
         if request.origin not in ("f1", "p01"):
             self.log("scroll_unconfirmed_ignored", episode=request.episode)
             return
         with self.drag.lock:
-            if self._blocked() or not current():
+            if not self.scrolling or self._blocked() or not current():
                 return
             self.drag.toggle(int(request.episode) / 1000,
                              lambda: current() and self._fresh(self.clock()))
             if self.drag.active:
                 self._scroll(False)
-                self.log("scroll_to_drag", episode=request.episode)
+                self.log("scroll_to_drag", episode=request.episode, count=request.count)
 
     def _send(self, button, count, gap, current, anchor_ms=None):
         now = self.clock()
@@ -254,8 +267,11 @@ class TrialLive:
             self.samples += len(raw)
             stamp = (self.samples - 1) / hz
             start = self.clock()
+            mode = self._p01_mode()
+            def valid():
+                return current() and self._fresh(self.clock()) and self._p01_mode() == mode
             event = self.model.push(raw, stamp, catch_up=start-received_ms >= 24,
-                                    valid=lambda: current() and self._fresh(self.clock()))
+                                    valid=valid, mode=mode)
             finished = self.clock()
             if self.model.stage == "scored":
                 self.last_score_ms = finished
@@ -263,13 +279,13 @@ class TrialLive:
             if SESSION is not None:
                 d = self.model.decoder
                 detail = dict(device_ms=int(frame.ts_ms), received_ms=received_ms,
-                              stage=self.model.stage, frames=len(self.model.history), run=d.run, candidate=d.cls,
+                              interaction=mode, stage=self.model.stage, frames=len(self.model.history), run=d.run, candidate=d.cls,
                               age=d.age, armed=d.armed if not d.fixed720 else None,
                               scores=self.model.scores, proposal=event)
             self.log("inference", sample_s=stamp, wait_ms=start-received_ms,
                      compute_ms=finished-start, **detail)
             if event:
-                if current() and self._fresh(self.clock()):
+                if valid():
                     self._event(event, current)
                 else:
                     self.log("proposal_blocked", label=event["cls"], age_ms=self.clock()-received_ms)
@@ -314,6 +330,9 @@ class TrialLive:
 
     def _event(self, event, current):
         label = event["cls"]
+        if event.get("rule"):
+            self.log("pinch_rescue", original=event["original"], window_peak=event["window_peak"],
+                     click_score=event["click_score"], mode=self._p01_mode())
         self.log("gesture", label=label, anchor_s=event["t"], confidence=event.get("prob"))
         if label == "clutch_thumb_ring" and self.clutch:
             if self.drag:
@@ -489,7 +508,8 @@ def main():
     if args.p01:
         from p01_tcn import P01
         model, pair = P01(args.fixed720, recall=args.click_recall, stride=args.p01_stride), None
-        cooldown = dict(stride_ms=24*args.p01_stride, catch_up_ms=24, profile="p01-recall" if args.click_recall else "p01", min_ms=720 if args.fixed720 else 288,
+        cooldown = dict(pinch_guard=args.click_recall and args.pinch_mode == "combined",
+                        stride_ms=24*args.p01_stride, catch_up_ms=24, profile="p01-recall" if args.click_recall else "p01", min_ms=720 if args.fixed720 else 288,
                         background_frames=0 if args.fixed720 else 3,
                         interval_ms=round(args.interval * 1000))
     else:
