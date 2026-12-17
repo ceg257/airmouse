@@ -1,6 +1,6 @@
 # AirMouse
 
-**P01 捏合与拖拽修复版** · [下载 PinchGuard（含星际打捞）](packages/P01-PinchGuard.tar.gz) · [安装和复测](docs/live.md) · [回退 Stable48](packages/P01-stable48.tar.gz) · [原诊断包](packages/P01-SpaceSalvage-live.tar.gz)
+**P01 捏合与拖拽修复版** · [下载 PinchDirect（含星际打捞）](packages/P01-PinchDirect.tar.gz) · [安装和复测](docs/live.md) · [回退 PinchGuard](packages/P01-PinchGuard.tar.gz) · [回退 Stable48](packages/P01-stable48.tar.gz) · [原诊断包](packages/P01-SpaceSalvage-live.tar.gz)
 
 打开新版文件后点 Download raw file。新版沿用 48 ms 调度，在组合模式下用两路证据保护捏合。滚轮中食指单击或双击都能开始拖拽。用 `bash run-diagnostic.sh recall` 启动。
 

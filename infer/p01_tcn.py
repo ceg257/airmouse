@@ -63,10 +63,14 @@ class ClickRecall(Rearm):
         super().__init__(True)
 
         self.mode = None
+        self.pinch_latched = False
+        self.low_frames = 0
+        self.direct_votes = deque(maxlen=6)
         self.pinch_votes = deque(maxlen=3)
         self.clear_evidence()
 
     def clear_evidence(self):
+        self.direct_votes.clear()
         self.pinch_votes.clear()
         self.pinch_until = -1.
         self.support = 0.
@@ -82,6 +86,14 @@ class ClickRecall(Rearm):
                 self.clear_evidence()
             self.mode = mode
             self.last_score = stamp
+            if self.pinch_latched:
+                self.low_frames = self.low_frames + 1 if max(p[4], quiet[4]) < .40 else 0
+                if self.low_frames >= 2:
+                    self.pinch_latched = False
+                elif p[5] < .90 and p[3] < .90:
+                    self.age += 1
+                    self.run = 0
+                    return
             # The quiet branch alone must never toggle a mode. Require a
             # sustained burst, corroborated by the primary window in that burst.
             # Do not carry the previous command's tail into the next click.
@@ -92,6 +104,24 @@ class ClickRecall(Rearm):
                     self.support = max(self.pinch_votes)
             else:
                 self.pinch_votes.clear()
+
+            # Independent release does not require a subsequent click.
+            # Keep entry/exit stricter than releasing an already held button.
+            if mode in ("MOVE", "SCROLL", "DRAG") and self.age + 1 >= 30:
+                if quiet[4] >= .90:
+                    self.direct_votes.append((float(p[4]), float(quiet[4])))
+                else:
+                    self.direct_votes.clear()
+                count, support = (5, .30) if mode == "DRAG" else (6, .75)
+                votes = list(self.direct_votes)[-count:]
+                if len(votes) == count and max(x for x,_ in votes) >= support and p[5] < .9:
+                    self.reason = dict(rule="pinch_direct", window_peak=max(x for x,_ in votes),
+                                       quiet_min=min(y for _,y in votes))
+                    self.clear_evidence()
+                    self.pinch_latched = True
+                    self.low_frames = 0
+                    self.age = 0
+                    return 4, self.reason["quiet_min"]
 
         # Preserve strong primary classifications. Rescue only weak click candidates.
         k = int(np.argmax(p))
@@ -105,7 +135,10 @@ class ClickRecall(Rearm):
         self.age += 1
         self.run = (self.run + 1 if self.cls == k else 1) if valid else 0
         self.cls = k
-        if self.age >= 30 and self.run >= (2 if click else 3):
+        release = mode == "DRAG" and k == 4
+        if self.age >= 30 and self.run >= (2 if click or release else 3):
+            if release:
+                self.reason = dict(rule="pinch_primary_release", window_peak=score)
             if mode is not None:
                 if click and stamp <= self.pinch_until:
                     self.reason = dict(rule="pinch_before_click", original=CLASSES[k],
@@ -118,6 +151,8 @@ class ClickRecall(Rearm):
                         (mode == "BLOCKED" and k != 5)):
                     self.run = 0
                     return
+                self.pinch_latched = k == 4
+                self.low_frames = 0
                 self.clear_evidence()
             self.age = 0
             return k, score

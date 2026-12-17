@@ -2,16 +2,16 @@
 
 用来排查“食指点了五次，只响应了一次”。同一条手环数据同时供鼠标推理和本地记录使用。游戏会记录浏览器实际收到的按键、命中对象和操作结果。**本版会真实移动和点击鼠标**，请先关闭可能误操作的窗口，并让佩戴者知晓会保存肌电、IMU 和游戏操作。
 
-## PinchGuard 新版部署
+## PinchDirect 新版部署
 
-在 GitHub 打开 [P01-PinchGuard.tar.gz](https://github.com/ceg257/airmouse/blob/experiment/airmouse-1214/packages/P01-PinchGuard.tar.gz)，点 **Download raw file**，传到鲁班猫主目录。使用原有 Python 环境、桌面与校准文件。先停旧 4 号和 6 号，保留 2 号。无需安装下面的旧包。
+在 GitHub 打开 [P01-PinchDirect.tar.gz](https://github.com/ceg257/airmouse/blob/experiment/airmouse-1214/packages/P01-PinchDirect.tar.gz)，点 **Download raw file**，传到鲁班猫主目录。使用原有 Python 环境、桌面与校准文件。先停旧 4 号和 6 号，保留 2 号。无需安装下面的旧包。
 
-**4 号窗口**首次解压并检查。确认输出包含 `pinch_guard` 为 true 和 `stride_ms` 为 48。
+**4 号窗口**首次解压并检查。确认输出包含 `pinch_direct` 和 `pinch_guard` 为 true 和 `stride_ms` 为 48。
 
 ```bash
-mkdir -p ~/p01-guard
-tar -xzf ~/P01-PinchGuard.tar.gz -C ~/p01-guard
-cd ~/p01-guard/diagnostic
+mkdir -p ~/p01-direct
+tar -xzf ~/P01-PinchDirect.tar.gz -C ~/p01-direct
+cd ~/p01-direct/diagnostic
 bash run-p01-recall.sh --pinch-mode combined --check
 bash run-diagnostic.sh recall
 ```
@@ -21,9 +21,13 @@ bash run-diagnostic.sh recall
 **6 号窗口**启动包内游戏。
 
 ```bash
-cd ~/p01-guard/diagnostic
+cd ~/p01-direct/diagnostic
 bash run-diagnostic.sh game
 ```
+
+**本版变化**。无需等到出现点击候选才确认捏合。拖拽时，主窗口捏合分数连续两帧达到 0.90 即可松开。另一条路径要求历史参考连续五帧达到 0.90、同期主窗口峰值至少 0.30。普通或滚轮模式的历史参考路径更严格，要求连续六帧，主窗口峰值至少 0.75。原有确认和点击补救仍保留。一次捏合后，两路捏合分数连续两帧低于 0.40 才重新允许普通点击和下一次捏合。实际操作时请松开手指，再做下一次动作。
+
+**重点复测**。先拖住目标连续移动 8 秒，确认不会自动松开，再短捏一次释放。重复 5 轮，并测试普通模式下的单双击。日志中的 `pinch_direct` 表示历史参考独立确认，`pinch_primary_release` 表示主窗口快速释放。若提前松开或长时间不能再点击，请记录对应时间，必要时换回 [PinchGuard](https://github.com/ceg257/airmouse/blob/experiment/airmouse-1214/packages/P01-PinchGuard.tar.gz)。
 
 **操作约定**。普通模式下单击、双击正常发送。短捏一次切到滚轮，再捏一次可退出。滚轮中食指单击或双击均只按下一次左键开始拖拽，不发送桌面双击。拖拽中捏合松开，普通点击不占释放冷却。安全超时、断流释放仍有效。以上新规则只对 P01 的 recall + combined 生效。
 
@@ -32,7 +36,7 @@ bash run-diagnostic.sh game
 **导出**。关游戏，先在 6 号再到 4 号按 Ctrl+C，等程序退出后运行以下命令，私下发回压缩包。
 
 ```bash
-cd ~/p01-guard/diagnostic
+cd ~/p01-direct/diagnostic
 bash run-diagnostic.sh export
 ```
 

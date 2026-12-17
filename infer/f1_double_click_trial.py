@@ -286,6 +286,8 @@ class TrialLive:
                      compute_ms=finished-start, **detail)
             if event:
                 if valid():
+                    if mode is not None:
+                        event["expected_mode"] = mode
                     self._event(event, current)
                 else:
                     self.log("proposal_blocked", label=event["cls"], age_ms=self.clock()-received_ms)
@@ -330,7 +332,10 @@ class TrialLive:
 
     def _event(self, event, current):
         label = event["cls"]
-        if event.get("rule"):
+        if event.get("rule") in ("pinch_direct", "pinch_primary_release"):
+            self.log(event["rule"], window_peak=event["window_peak"],
+                     quiet_min=event.get("quiet_min"), mode=self._p01_mode())
+        elif event.get("rule"):
             self.log("pinch_rescue", original=event["original"], window_peak=event["window_peak"],
                      click_score=event["click_score"], mode=self._p01_mode())
         self.log("gesture", label=label, anchor_s=event["t"], confidence=event.get("prob"))
@@ -349,6 +354,11 @@ class TrialLive:
                 self.pair.cancel(self.clock())
             if self.combined:
                 with self.drag.lock:
+                    if event.get("expected_mode") is not None and (
+                            self._p01_mode() != event["expected_mode"] or not current()
+                            or not self._fresh(self.clock())):
+                        self.log("pinch_mode_changed", expected=event["expected_mode"])
+                        return
                     if self.drag.active:
                         # The down gesture was index, so this pinch cannot be its duplicate.
                         self.drag.release("pinch")
@@ -508,7 +518,8 @@ def main():
     if args.p01:
         from p01_tcn import P01
         model, pair = P01(args.fixed720, recall=args.click_recall, stride=args.p01_stride), None
-        cooldown = dict(pinch_guard=args.click_recall and args.pinch_mode == "combined",
+        cooldown = dict(pinch_direct=args.click_recall and args.pinch_mode == "combined",
+                        pinch_guard=args.click_recall and args.pinch_mode == "combined",
                         stride_ms=24*args.p01_stride, catch_up_ms=24, profile="p01-recall" if args.click_recall else "p01", min_ms=720 if args.fixed720 else 288,
                         background_frames=0 if args.fixed720 else 3,
                         interval_ms=round(args.interval * 1000))

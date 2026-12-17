@@ -205,3 +205,38 @@ class TestP01(unittest.TestCase):
                 p=q=a[2]
             result = dec.step_pair(p,q,"SCROLL",(i+2)*.024)
         self.assertEqual(result[0],2)
+
+    def test_direct_pinch_needs_support_and_rearms_after_release(self):
+        from p01_tcn import ClickRecall
+        a = np.eye(6)
+        for mode, support, n in [('DRAG', .31, 5), ('MOVE', .76, 6), ('SCROLL', .76, 6)]:
+            d = ClickRecall()
+            p = (1-support)*a[0]+support*a[4]
+            seq = [d.step_pair(p,a[4],mode,i*.048) for i in range(n)]
+            self.assertEqual(seq[:-1],[None]*(n-1))
+            self.assertEqual(seq[-1][0],4)
+            self.assertEqual(d.reason['rule'],'pinch_direct')
+            for i in range(n,50):
+                self.assertIsNone(d.step_pair(a[4],a[4],'MOVE',i*.048))
+            for i in [50,51]:
+                self.assertIsNone(d.step_pair(a[0],a[0],'MOVE',i*.048))
+            self.assertEqual([d.step_pair(a[4],a[4],'MOVE',i*.048) for i in (52,53,54)][-1][0],4)
+
+    def test_no_quiet_only_or_gapped_release(self):
+        from p01_tcn import ClickRecall
+        a = np.eye(6)
+        d = ClickRecall()
+        for i in range(12):
+            self.assertIsNone(d.step_pair(a[0],a[4],'DRAG',i*.048))
+        d = ClickRecall()
+        for i in (0,1,2,3,6,7,8,9):
+            self.assertIsNone(d.step_pair(.4*a[4]+.6*a[0],a[4],'DRAG',i*.048))
+        self.assertIsNone(d.step_pair(a[4],a[4],'FROZEN',.48))
+
+    def test_stale_release_cannot_toggle_scroll(self):
+        drag = DragSwitch(RLock(),self.fail,lambda:1000,lambda *a,**kw:None)
+        live = TrialLive(P01(recall=True),None,self.fail,.25,(True,True,True),
+                         lambda:1000,lambda *a,**kw:None,drag,True)
+        live.last_packet_ms = 1000
+        live._event(dict(cls='pinch',t=3.,expected_mode='DRAG'),lambda:True)
+        self.assertFalse(live.scrolling)
