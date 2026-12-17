@@ -1,0 +1,92 @@
+"""P01 only. Input: consecutive 12 x 9 raw EMG packets, 500 Hz."""
+from collections import deque
+from pathlib import Path
+
+import numpy as np
+from scipy.signal import lfilter
+import torch
+from torch import nn
+
+CLASSES = ["bg", "index_click", "index_double_click", "middle_click", "pinch", "clutch_thumb_ring"]
+
+
+class Residual(nn.Module):
+    def __init__(self, dilation):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Conv1d(32, 32, 3, dilation=dilation, padding=dilation),
+            nn.BatchNorm1d(32), nn.SiLU(), nn.Conv1d(32, 32, 3, padding=1),
+            nn.BatchNorm1d(32))
+
+    def forward(self, x):
+        return nn.functional.silu(self.net(x) + x)
+
+
+class TCN(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Conv1d(27, 32, 5, padding=2), nn.BatchNorm1d(32), nn.SiLU(),
+            nn.AvgPool1d(2), Residual(1), Residual(3), nn.AvgPool1d(2))
+        self.fc = nn.Sequential(nn.AdaptiveAvgPool1d(6), nn.Flatten(),
+                                nn.Dropout(.3), nn.Linear(192, 6))
+
+    def forward(self, x):
+        return self.fc(self.net(x))
+
+
+class Rearm:
+    def __init__(self):
+        self.age = 12
+        self.armed = True
+        self.idle = self.run = 0
+        self.cls = -1
+
+    def step(self, p):
+        self.age += 1
+        self.idle = self.idle + 1 if p[0] >= .70 else 0
+        if self.idle >= 3:
+            self.armed = True
+        k = int(np.argmax(p))
+        self.run = (self.run + 1 if k == self.cls else 1) if k and p[k] >= .90 else 0
+        self.cls = k
+        if self.armed and self.run >= 3 and self.age >= 12:
+            self.armed = False
+            self.age = 0
+            return k
+
+
+class P01:
+    cfg = {"device": {"emg_hz": 500, "imu_hz": 200, "gap_ms": 60}, "classes": CLASSES}
+
+    def __init__(self):
+        self.nets = []
+        for seed in (23, 43, 73):
+            path = Path(__file__).resolve().parents[1] / "weights" / f"tcn_solo_{seed}.pt"
+            net = TCN()
+            net.load_state_dict(torch.load(path, map_location="cpu", weights_only=True))
+            self.nets.append(net.eval())
+        w = 2*np.pi*49.87/500
+        h = np.sin(w)/16
+        self.ba = ([1, -2*np.cos(w), 1], [1+h, -2*np.cos(w), 1-h])
+        self.reset()
+
+    def reset(self):
+        self.decoder = Rearm()
+        self.history = deque(maxlen=48)
+        self.zi = np.zeros((2, 9))
+
+    @torch.no_grad()
+    def push(self, raw, stamp):
+        x, self.zi = lfilter(*self.ba, raw, axis=0, zi=self.zi)
+        x = x.astype('f')
+        feature = np.concatenate([v.std(0) for v in (x, np.diff(x, axis=0), np.diff(x, n=2, axis=0))])
+        self.history.append(np.log1p(feature))
+        if len(self.history) < 48:
+            return
+        w = torch.from_numpy(np.stack(self.history).T.copy())[None]
+        w = (w - w[:, :, :12].mean(2, keepdim=True)).clamp(-4, 5)
+        p = torch.stack([net(w).softmax(1) for net in self.nets]).mean(0)[0].numpy()
+        k = self.decoder.step(p)
+        if k:
+            return dict(t=stamp, cls=CLASSES[k], prob=float(p[k]))

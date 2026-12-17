@@ -131,9 +131,13 @@ class TrialLive:
             self._scroll(False)
         if hasattr(self.model,"reset_trace"):
             self.model.reset_trace()
-        self.front = CaptureFeatures(self.model.cfg)
+        if self.pair is None:
+            self.model.reset()
+        else:
+            self.front = CaptureFeatures(self.model.cfg)
         self.history = deque(maxlen=150)
-        self.pair.reset()
+        if self.pair is not None:
+            self.pair.reset()
         self.filter_state = None
         self.last_stamp = self.last_packet_ms = None
         self.samples = self.new_windows = 0
@@ -153,7 +157,7 @@ class TrialLive:
         if request.count != 1:
             self.log("scroll_double_ignored", episode=request.episode)
             return
-        if request.origin != "f1":
+        if request.origin not in ("f1", "p01"):
             self.log("scroll_unconfirmed_ignored", episode=request.episode)
             return
         with self.drag.lock:
@@ -187,6 +191,8 @@ class TrialLive:
         return self.last_packet_ms is not None and now - self.last_packet_ms <= SILENCE_MS
 
     def timer(self, current):
+        if self.pair is None:
+            return
         now = self.clock()
         if not current() or self._blocked() or not self._fresh(now):
             if self.pair.pending is not None:
@@ -222,6 +228,16 @@ class TrialLive:
             self.log("unexpected_emg_packet", shape=list(raw.shape))
             return
         self.last_stamp, self.last_packet_ms = frame.ts_ms, received_ms
+        if self.pair is None:
+            self.samples += len(raw)
+            stamp = (self.samples - 1) / hz
+            start = self.clock()
+            event = self.model.push(raw, stamp)
+            self.log("inference", sample_s=stamp, wait_ms=start-received_ms,
+                     compute_ms=self.clock()-start)
+            if event and current() and self._fresh(self.clock()):
+                self._event(event, current)
+            return
         block, self.filter_state = notch_iir(raw, hz, device["notch_hz"], device["notch_q"], self.filter_state)
         self.samples += len(block)
         stamp = (self.samples - 1) / hz
@@ -267,13 +283,15 @@ class TrialLive:
             if self.drag:
                 self.drag.release("freeze")
             self.frozen = not self.frozen
-            self.pair.cancel(self.clock())
+            if self.pair is not None:
+                self.pair.cancel(self.clock())
             if self.combined:
                 self.scrolling = False
             self.on_mode(self.frozen, self.scrolling)
             self.log("freeze", active=self.frozen)
         elif label == "pinch" and self.pinch and not self.frozen:
-            self.pair.cancel(self.clock())
+            if self.pair is not None:
+                self.pair.cancel(self.clock())
             if self.combined:
                 with self.drag.lock:
                     if self.drag.active:
@@ -288,11 +306,22 @@ class TrialLive:
         elif self._blocked():
             self.log("click_blocked", label=label)
         elif label == "middle_click" and self.right:
-            self.pair.cancel(self.clock())
+            if self.pair is not None:
+                self.pair.cancel(self.clock())
             if self.combined and self.scrolling:
                 self.log("click_blocked", label=label)
                 return
             self._send(3, 1, 0, current)
+        elif self.pair is None and label in ("index_click", "index_double_click"):
+            from types import SimpleNamespace
+            count = 2 if label == "index_double_click" else 1
+            anchor = round(event["t"] * 1000)
+            if self.combined and self.scrolling:
+                self._scroll_intent(SimpleNamespace(count=count, episode=anchor, origin="p01"), current)
+                return
+            self.log("left_request", episode=anchor, count=count, origin="p01",
+                     gap_ms=48, requested_ms=self.clock())
+            self._send(1, count, 48, current, anchor_ms=anchor)
         elif label == "index_click" and not self.frozen and self._fresh(self.clock()):
             self.log("left_candidate", anchor_s=event["t"], host_ms=self.clock())
             if self.pair.offer_first(event["t"], self.clock()):
@@ -316,7 +345,7 @@ class TrialWorker(GestureWorker):
             while True:
                 with self.ready:
                     while not self.pending and not self.stopping and self.generation == applied:
-                        deadline = self.live.pair.deadline
+                        deadline = self.live.pair.deadline if self.live.pair is not None else None
                         delay = None if deadline is None else max(0., (deadline - self.live.clock()) / 1000)
                         if not self.ready.wait(delay):
                             break
@@ -395,7 +424,10 @@ def main():
     parser.add_argument("--fast-release", action="store_true", help="实验性启动检测提前释放")
     parser.add_argument("--short-cross", action="store_true",
                         help="组合版实验：跨类冷却 600ms，同类保持 1200ms")
+    parser.add_argument("--p01", action="store_true", help="P01 TCN with direct double click")
     args = parser.parse_args()
+    if args.p01 and (args.fast_release or args.short_cross):
+        parser.error("P01 cannot use F1 fast release or short cross")
     if args.short_cross and args.pinch_mode != "combined":
         parser.error("--short-cross requires combined mode")
     if not 1 <= args.drag_timeout <= 120:
@@ -407,16 +439,22 @@ def main():
     if args.click and not args.check and shutil.which("xdotool") is None:
         parser.error("xdotool is required for native clicks")
     torch.set_num_threads(1)
-    pair = BufferedLeftClick(SpectralPairModel(args.pair_model))
-    model = ReplayModel("f1")
-    from decoder_trace import install
-    if args.short_cross:
-        model.setup = dict(model.setup, cross=.6)
-    model.reset_trace = install(model, trace)
-    cooldown = dict(cross_s=model.setup["cross"], same_s=model.setup["same"])
+    if args.p01:
+        from p01_tcn import P01
+        model, pair = P01(), None
+        cooldown = dict(profile="p01", min_ms=288, background_frames=3,
+                        interval_ms=round(args.interval * 1000))
+    else:
+        pair = BufferedLeftClick(SpectralPairModel(args.pair_model))
+        model = ReplayModel("f1")
+        from decoder_trace import install
+        if args.short_cross:
+            model.setup = dict(model.setup, cross=.6)
+        model.reset_trace = install(model, trace)
+        cooldown = dict(cross_s=model.setup["cross"], same_s=model.setup["same"])
     if args.check:
-        trace("check_ok", emg_hz=model.cfg["device"]["emg_hz"], ticks=pair.model.ticks,
-              pair_cap_ms=pair.model.cap_ms, pinch_mode=args.pinch_mode, fast_release=args.fast_release,
+        trace("check_ok", emg_hz=model.cfg["device"]["emg_hz"], ticks=pair.model.ticks if pair else [],
+              pair_cap_ms=pair.model.cap_ms if pair else 0, pinch_mode=args.pinch_mode, fast_release=args.fast_release,
               **cooldown)
         return
     sys.path.insert(0, str(args.cursor_dir))
@@ -552,7 +590,7 @@ def main():
         trace("stream", message=message)
 
     source = TcpSource("127.0.0.1", args.port, on_frame, on_status=status, on_connect=reset)
-    trace("trial_started", wheel=args.wheel, native=args.click, port=args.port, decision_cap_ms=pair.model.cap_ms,
+    trace("trial_started", wheel=args.wheel, native=args.click, port=args.port, decision_cap_ms=pair.model.cap_ms if pair else 0,
           pinch_mode=args.pinch_mode, fast_release=args.fast_release, pid=os.getpid(), **cooldown)
     # Let the receive loop unwind normally, including the release path.
     for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
