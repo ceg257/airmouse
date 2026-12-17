@@ -103,6 +103,7 @@ class P01:
             from quiet_baseline import QuietBaseline
             self.quiet = QuietBaseline()
             self.decoder = ClickRecall()
+        self.scores = None
         self.history = deque(maxlen=48)
         self.zi = np.zeros((2, 9))
 
@@ -122,6 +123,7 @@ class P01:
             stable = (w - torch.from_numpy(ref)[None, :, None]).clamp(-4, 5)
             both = torch.cat([relative, stable])
             probs = torch.stack([net(both).softmax(1) for net in self.nets]).mean(0).numpy()
+            self.scores = probs.tolist()
             result = self.decoder.step_pair(*probs)
             if result:
                 k, score = result
@@ -129,6 +131,7 @@ class P01:
             return
         w = relative
         p = torch.stack([net(w).softmax(1) for net in self.nets]).mean(0)[0].numpy()
+        self.scores = [p.tolist()]
         k = self.decoder.step(p)
         if k:
             return dict(t=stamp, cls=CLASSES[k], prob=float(p[k]))

@@ -1,5 +1,7 @@
 # AirMouse
 
+**P01 实机排查** · [星际打捞诊断包](packages/P01-SpaceSalvage-live.tar.gz) · [启动、按键标记和导出说明](docs/live.md)
+
 实验分支使用 [板端滚轮、状态和评估说明](docs/experiment_1214.md)、[单双击补采](collect/01_单双击补采.md) 和 [多用户采集](collect/02_多用户采集.md)。原始演示版固定在 f4c63ec。
 
 肌电（9 通道 EMG @500 Hz）+ IMU（6 通道 @200 Hz）腕带式空鼠。本仓库包含：**波形采集工具、MLP/TCN 推理与训练代码、固定模型版本、历史部署快照和文档**。

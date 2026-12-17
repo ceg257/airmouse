@@ -38,9 +38,16 @@ def monotonic_ms():
     return time.monotonic_ns() // 1_000_000
 
 
+SESSION = None
+
+
 def trace(kind, **fields):
     fields.setdefault('host_ms', monotonic_ms())
     fields.setdefault('unix_ms', time.time_ns() // 1_000_000)
+    if SESSION is not None:
+        SESSION.add(kind, fields)
+        if kind == "inference":
+            return
     print(json.dumps({"event": kind, **fields}, ensure_ascii=False, default=str), flush=True)
 
 
@@ -233,8 +240,15 @@ class TrialLive:
             stamp = (self.samples - 1) / hz
             start = self.clock()
             event = self.model.push(raw, stamp)
+            detail = {}
+            if SESSION is not None:
+                d = self.model.decoder
+                detail = dict(device_ms=int(frame.ts_ms), received_ms=received_ms,
+                              frames=len(self.model.history), run=d.run, candidate=d.cls,
+                              age=d.age, armed=d.armed if not d.fixed720 else None,
+                              scores=self.model.scores, proposal=event)
             self.log("inference", sample_s=stamp, wait_ms=start-received_ms,
-                     compute_ms=self.clock()-start)
+                     compute_ms=self.clock()-start, **detail)
             if event and current() and self._fresh(self.clock()):
                 self._event(event, current)
             return
@@ -427,6 +441,8 @@ def main():
     parser.add_argument("--p01", action="store_true", help="P01 TCN with direct double click")
     parser.add_argument("--fixed720", action="store_true", help="P01 fixed 720 ms fallback")
     parser.add_argument("--click-recall", action="store_true", help="P01 enhanced index clicks")
+    global SESSION
+    parser.add_argument("--record-live", type=Path, help="Create a private live recording directory")
     args = parser.parse_args()
     if args.click_recall:
         args.fixed720 = True
@@ -582,6 +598,8 @@ def main():
         invalidate()
 
     def on_frame(frame):
+        if SESSION is not None and frame.kind in (TYPE_EMG, TYPE_IMU):
+            SESSION.frame(frame)
         if stopping.is_set() or not guard.check(frame):
             return
         if cursor.drag and frame.kind in (TYPE_EMG, TYPE_IMU) and frame.count:
@@ -597,6 +615,12 @@ def main():
         trace("stream", message=message)
 
     source = TcpSource("127.0.0.1", args.port, on_frame, on_status=status, on_connect=reset)
+    if args.record_live:
+        import atexit
+        from live_session import Session
+        SESSION = Session(args.record_live)
+        atexit.register(SESSION.close)
+        trace("recording", directory=str(SESSION.path), classes=model.cfg["classes"])
     trace("trial_started", wheel=args.wheel, native=args.click, port=args.port, decision_cap_ms=pair.model.cap_ms if pair else 0,
           pinch_mode=args.pinch_mode, fast_release=args.fast_release, pid=os.getpid(), **cooldown)
     # Let the receive loop unwind normally, including the release path.
@@ -621,6 +645,8 @@ def main():
                 hud.stdin.close()
             if cursor.drag:
                 cursor.drag.release("shutdown")
+    if SESSION is not None:
+        SESSION.close()
     for worker in (gestures, cursor):
         if worker.error is not None:
             raise worker.error
