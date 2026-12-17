@@ -23,7 +23,7 @@ if [[ "${1:-}" == report ]]; then
     exec "${AIRMOUSE_PYTHON:-python3}" tools/live_report.py "$dir"
 fi
 if [[ "${1:-}" == export ]]; then
-    "${AIRMOUSE_PYTHON:-python3}" tools/live_report.py "$dir"
+    "${AIRMOUSE_PYTHON:-python3}" tools/live_report.py "$dir" --export
     archive="$base/$(basename "$dir").tar.gz"
     tar -czf "$archive" -C "$(dirname "$dir")" -- "$(basename "$dir")"
     echo "Private recording: $archive"

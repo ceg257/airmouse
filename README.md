@@ -1,6 +1,8 @@
 # AirMouse
 
-**P01 实机排查** · [星际打捞诊断包](packages/P01-SpaceSalvage-live.tar.gz) · [启动、按键标记和导出说明](docs/live.md)
+**P01 实机复测** · [下载 Stable48（含星际打捞）](packages/P01-stable48.tar.gz) · [安装、测试和日志导出](docs/live.md) · [旧诊断包](packages/P01-SpaceSalvage-live.tar.gz)
+
+打开新版文件后点 Download raw file。解压后在 `~/p01-stable48/diagnostic` 启动 `bash run-diagnostic.sh recall`，沿用原推流，再从同一目录运行 `bash run-diagnostic.sh game`。
 
 实验分支使用 [板端滚轮、状态和评估说明](docs/experiment_1214.md)、[单双击补采](collect/01_单双击补采.md) 和 [多用户采集](collect/02_多用户采集.md)。原始演示版固定在 f4c63ec。
 

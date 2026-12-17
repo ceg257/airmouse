@@ -146,10 +146,25 @@ class TrialLive:
         if self.pair is not None:
             self.pair.reset()
         self.filter_state = None
+        self.last_score_ms = None
         self.last_stamp = self.last_packet_ms = None
         self.samples = self.new_windows = 0
         self.processed = -np.inf
         self.last_left_anchor_ms = -np.inf
+
+    def check_inference(self):
+        # Called from the cursor thread under dispatch_lock even if torch is busy.
+        last = self.last_score_ms
+        if self.pair is not None or last is None:
+            return
+        age = self.clock() - last
+        if age < DragSwitch.STREAM_MS or not (self.scrolling or (self.drag and self.drag.active)):
+            return
+        self.log("inference_stall", age_ms=age)
+        if self.drag:
+            self.drag.release("inference_stall")
+        if self.scrolling:
+            self._scroll(False)
 
     def _blocked(self):
         return self.frozen or (self.drag is not None and self.drag.blocks_clicks)
@@ -224,7 +239,7 @@ class TrialLive:
         received_ms = self.clock() if received_ms is None else received_ms
         if not current():
             return
-        if self.clock() - received_ms > SILENCE_MS:
+        if self.pair is not None and self.clock() - received_ms > SILENCE_MS:
             self.reset("queue_delay", wait_ms=self.clock()-received_ms)
             return
         if self.last_stamp is not None and not 0 < frame.ts_ms - self.last_stamp <= device["gap_ms"]:
@@ -239,18 +254,25 @@ class TrialLive:
             self.samples += len(raw)
             stamp = (self.samples - 1) / hz
             start = self.clock()
-            event = self.model.push(raw, stamp)
+            event = self.model.push(raw, stamp, catch_up=start-received_ms >= 24,
+                                    valid=lambda: current() and self._fresh(self.clock()))
+            finished = self.clock()
+            if self.model.stage == "scored":
+                self.last_score_ms = finished
             detail = {}
             if SESSION is not None:
                 d = self.model.decoder
                 detail = dict(device_ms=int(frame.ts_ms), received_ms=received_ms,
-                              frames=len(self.model.history), run=d.run, candidate=d.cls,
+                              stage=self.model.stage, frames=len(self.model.history), run=d.run, candidate=d.cls,
                               age=d.age, armed=d.armed if not d.fixed720 else None,
                               scores=self.model.scores, proposal=event)
             self.log("inference", sample_s=stamp, wait_ms=start-received_ms,
-                     compute_ms=self.clock()-start, **detail)
-            if event and current() and self._fresh(self.clock()):
-                self._event(event, current)
+                     compute_ms=finished-start, **detail)
+            if event:
+                if current() and self._fresh(self.clock()):
+                    self._event(event, current)
+                else:
+                    self.log("proposal_blocked", label=event["cls"], age_ms=self.clock()-received_ms)
             return
         block, self.filter_state = notch_iir(raw, hz, device["notch_hz"], device["notch_q"], self.filter_state)
         self.samples += len(block)
@@ -402,6 +424,7 @@ class TrialCursor(CursorOutput):
         self.dispatch_lock = RLock()
         self.drag = None
         self.enabled = lambda: True
+        self.check_inference = lambda: None
         self.last_mode = None
         self.notify = lambda mode: None
         super().__init__(*args)
@@ -410,6 +433,7 @@ class TrialCursor(CursorOutput):
         with self.dispatch_lock:
             if self.drag:
                 self.drag.check()
+            self.check_inference()
             online = self.enabled()
             if online:
                 super().tick(now)
@@ -441,6 +465,7 @@ def main():
     parser.add_argument("--p01", action="store_true", help="P01 TCN with direct double click")
     parser.add_argument("--fixed720", action="store_true", help="P01 fixed 720 ms fallback")
     parser.add_argument("--click-recall", action="store_true", help="P01 enhanced index clicks")
+    parser.add_argument("--p01-stride", type=int, choices=(1, 2), default=2, help="P01 network step in 24 ms packets")
     global SESSION
     parser.add_argument("--record-live", type=Path, help="Create a private live recording directory")
     args = parser.parse_args()
@@ -463,8 +488,8 @@ def main():
     torch.set_num_threads(1)
     if args.p01:
         from p01_tcn import P01
-        model, pair = P01(args.fixed720, recall=args.click_recall), None
-        cooldown = dict(profile="p01-recall" if args.click_recall else "p01", min_ms=720 if args.fixed720 else 288,
+        model, pair = P01(args.fixed720, recall=args.click_recall, stride=args.p01_stride), None
+        cooldown = dict(stride_ms=24*args.p01_stride, catch_up_ms=24, profile="p01-recall" if args.click_recall else "p01", min_ms=720 if args.fixed720 else 288,
                         background_frames=0 if args.fixed720 else 3,
                         interval_ms=round(args.interval * 1000))
     else:
@@ -582,6 +607,7 @@ def main():
                      drag=cursor.drag, combined=args.pinch_mode == "combined")
     gestures = TrialWorker(live, stop_source, cursor.mode)
     live.on_mode = gestures.change_mode
+    cursor.check_inference = live.check_inference
 
     def invalidate():
         gestures.reset()

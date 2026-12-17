@@ -83,7 +83,10 @@ class ClickRecall(Rearm):
 class P01:
     cfg = {"device": {"emg_hz": 500, "imu_hz": 200, "gap_ms": 60}, "classes": CLASSES}
 
-    def __init__(self, fixed720=False, recall=False):
+    def __init__(self, fixed720=False, recall=False, stride=1):
+        if stride not in (1, 2):
+            raise ValueError("stride must be 1 or 2")
+        self.stride = stride
         self.recall = recall
         self.fixed720 = fixed720
         self.nets = []
@@ -103,35 +106,57 @@ class P01:
             from quiet_baseline import QuietBaseline
             self.quiet = QuietBaseline()
             self.decoder = ClickRecall()
+        self.skipped = 0
+        self.stage = "warmup"
         self.scores = None
         self.history = deque(maxlen=48)
         self.zi = np.zeros((2, 9))
 
-    @torch.no_grad()
-    def push(self, raw, stamp):
-        x, self.zi = lfilter(*self.ba, raw, axis=0, zi=self.zi)
-        x = x.astype('f')
-        feature = np.concatenate([v.std(0) for v in (x, np.diff(x, axis=0), np.diff(x, n=2, axis=0))])
-        self.history.append(np.log1p(feature))
-        if self.recall:
-            ref = self.quiet.step(self.history[-1])
-        if len(self.history) < 48:
-            return
+    def _skip(self, stage):
+        # Age is measured in 24 ms packets, never in network invocations.
+        self.stage = stage
+        self.skipped += 1
+        self.decoder.age += 1
+        if self.skipped >= 3 or stage == "expired":
+            self.decoder.run = self.decoder.idle = 0
+            self.decoder.cls = -1
+
+    @torch.inference_mode()
+    def _predict(self, ref):
         w = torch.from_numpy(np.stack(self.history).T.copy())[None]
         relative = (w - w[:, :, :12].mean(2, keepdim=True)).clamp(-4, 5)
         if self.recall:
             stable = (w - torch.from_numpy(ref)[None, :, None]).clamp(-4, 5)
-            both = torch.cat([relative, stable])
-            probs = torch.stack([net(both).softmax(1) for net in self.nets]).mean(0).numpy()
-            self.scores = probs.tolist()
+            relative = torch.cat([relative, stable])
+        return torch.stack([net(relative).softmax(1) for net in self.nets]).mean(0).numpy()
+
+    def push(self, raw, stamp, *, catch_up=False, valid=None):
+        self.scores = None
+        x, self.zi = lfilter(*self.ba, raw, axis=0, zi=self.zi)
+        x = x.astype('f')
+        feature = np.concatenate([v.std(0) for v in (x, np.diff(x, axis=0), np.diff(x, n=2, axis=0))])
+        self.history.append(np.log1p(feature))
+        ref = self.quiet.step(self.history[-1]) if self.recall else None
+        if len(self.history) < 48:
+            return
+        # All packets update filters, rolling features and the quiet reference.
+        # Under load skip old network evaluations, never replay queued clicks.
+        if catch_up:
+            return self._skip("catch_up")
+        if self.skipped + 1 < self.stride and self.stage != "warmup":
+            return self._skip("stride")
+        probs = self._predict(ref)
+        if valid is not None and not valid():
+            return self._skip("expired")
+        self.skipped = 0
+        self.stage = "scored"
+        self.scores = probs.tolist()
+        if self.recall:
             result = self.decoder.step_pair(*probs)
             if result:
                 k, score = result
                 return dict(t=stamp, cls=CLASSES[k], prob=score)
-            return
-        w = relative
-        p = torch.stack([net(w).softmax(1) for net in self.nets]).mean(0)[0].numpy()
-        self.scores = [p.tolist()]
-        k = self.decoder.step(p)
-        if k:
-            return dict(t=stamp, cls=CLASSES[k], prob=float(p[k]))
+        else:
+            k = self.decoder.step(probs[0])
+            if k:
+                return dict(t=stamp, cls=CLASSES[k], prob=float(probs[0,k]))

@@ -72,3 +72,62 @@ class TestP01(unittest.TestCase):
         self.assertTrue(drag.active)
         live.reset('disconnect')
         self.assertEqual(actions,[(1,2,48),(1,1,48),(3,1,0),True,False])
+
+    def test_stride_catchup_expiry_and_cooldown(self):
+        net = P01(recall=True, stride=2)
+        net._predict = lambda ref: np.eye(6)[[1,1]]
+        raw = np.zeros((12,9))
+        def step(i, **kw):
+            return net.push(raw+i, i*.024, **kw)
+        for i in range(48):
+            self.assertIsNone(step(i))
+        self.assertEqual(net.decoder.run, 1)
+        self.assertIsNone(step(48))
+        self.assertEqual(net.stage, "stride")
+        self.assertIsNone(step(49, valid=lambda: False))
+        self.assertEqual((net.stage, net.decoder.run), ("expired",0))
+        self.assertIsNone(step(50))
+        self.assertIsNone(step(51))
+        self.assertEqual(step(52)['cls'], 'index_click')
+        for i in range(53,82):
+            self.assertIsNone(step(i, catch_up=(i<66)))
+        self.assertEqual(step(82)['cls'], 'index_click')
+        self.assertEqual(len(net.history),48)
+        self.assertIsNotNone(net.quiet.value)
+
+    def test_queue_delay_preserves_features_and_stall_releases(self):
+        from types import SimpleNamespace
+        actions, logs = [], []
+        now = [0]
+        clock = lambda: now[0]
+        def log(event, **fields):
+            logs.append(event)
+        drag = DragSwitch(RLock(), actions.append, clock, log)
+        net = P01(recall=True, stride=2)
+        net._predict = lambda ref: np.eye(6)[[0,0]]
+        live = TrialLive(net,None,lambda *args:False,.25,(True,True,True),clock,log,drag,True)
+        def frame(i):
+            return SimpleNamespace(data=np.zeros((9,12)),count=12,ts_ms=i*24)
+        for i in range(48):
+            now[0] = i*24
+            live.push(frame(i))
+        live._scroll(True)
+        now[0] += 160
+        live.push(frame(48),received_ms=now[0]-140)
+        live.check_inference()
+        self.assertTrue(live.scrolling)
+        self.assertEqual((net.stage,len(net.history)),('catch_up',48))
+        now[0] += 140
+        live.check_inference()
+        self.assertFalse(live.scrolling)
+        self.assertNotIn('pipeline_reset',logs)
+        live.push(frame(49))
+        for imu in [False,True]:
+            drag.packet(imu,1000)
+        drag.toggle(2,lambda:True)
+        now[0] += 301
+        live.check_inference()
+        self.assertEqual(actions,[True,False])
+        live.push(frame(55))
+        self.assertIn('pipeline_reset',logs)
+        self.assertEqual(len(net.history),1)

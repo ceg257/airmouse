@@ -2,6 +2,23 @@
 
 用来排查“食指点了五次，只响应了一次”。同一条手环数据同时供鼠标推理和本地记录使用。游戏会记录浏览器实际收到的按键、命中对象和操作结果。**本版会真实移动和点击鼠标**，请先关闭可能误操作的窗口，并让佩戴者知晓会保存肌电、IMU 和游戏操作。
 
+## 48 ms 调度版实机复测
+
+收到单独的 `P01-stable48.tar.gz` 时，请用下面的命令安装到新目录，跳过第一节中的旧包下载和解压。保留原有 Python 环境、光标校准文件和桌面设置。后面各终端的目录统一换为 `~/p01-stable48/diagnostic`。
+
+```bash
+mkdir -p ~/p01-stable48
+tar -xzf ~/P01-stable48.tar.gz -C ~/p01-stable48
+cd ~/p01-stable48/diagnostic
+bash run-p01-recall.sh --check
+```
+
+检查输出应有 `stride_ms` 为 48、`catch_up_ms` 为 24。按第二节启动，仍用 recall。没有键盘时跳过数字标记，在游戏启动后先做 10 次单击，停 5 秒，再做 10 组双击，记下各组大概时间。测试一次滚轮保持和拖动释放。只能按组核查，无法精确判定每次意图。停掉游戏和模型后再 export。
+
+每个 24 ms 包都会更新特征。推理默认每两包一次，确认次数不变，连续确认所需时间会相应增加。冷却仍按数据包计时。等待超过或等于 24 ms 时先更新特征，120 ms 过期保护保留。拖拽或滚轮期间连续 300 ms 没有新有效评分会安全退出相关操作。流中断、设备跳包、队列溢出仍可重置。
+
+查看 summary.json 的 stages。warmup 是预热，连续无断流通常只有开头 47 帧。stride 为计划跳过，catch_up 为追赶积压，scored 为有效评分，expired 为网络结束时失效。network_ms_p50_p95_max 只统计真正运行网络的耗时。检查 resets、inference_stall、proposal_blocked 和 dropped。单次候选增加不代表准确率提高。
+
 ## 一、第一次安装
 
 在 GitHub 打开 [诊断包](https://github.com/ceg257/airmouse/blob/experiment/airmouse-1214/packages/P01-SpaceSalvage-live.tar.gz)，点 **Download raw file**。只需把这个文件传到鲁班猫当前用户的主目录。请用已有的 P01 演示环境，游戏和推理都在这台板子上运行。

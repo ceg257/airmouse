@@ -30,10 +30,13 @@ def report(path):
                     rows.append(r)
     rows.sort(key=lambda r:r['unix_ms'])
     traces=[r for r in rows if r['event']=='inference']
-    def latency(k):
-        vals=sorted(r[k] for r in traces if k in r)
+    stages = Counter(r.get("stage", "legacy") for r in traces)
+    evaluated = [r for r in traces if r.get("stage") in ("scored", "expired")
+                 or ("stage" not in r and r.get("scores"))]
+    def latency(k, source=traces):
+        vals=sorted(r[k] for r in source if k in r)
         return [vals[int(p*(len(vals)-1))] for p in (.5,.95,1)] if vals else []
-    stats=dict(events=dict(counts),dropped=dropped,wait_ms_p50_p95_max=latency('wait_ms'),
+    stats=dict(events=dict(counts), stages=dict(stages), network_ms_p50_p95_max=latency("compute_ms", evaluated),dropped=dropped,wait_ms_p50_p95_max=latency('wait_ms'),
                compute_ms_p50_p95_max=latency('compute_ms'),
                resets=dict(Counter(r.get('cause') for r in rows if r['event'] in ('pipeline_reset','stream_reset'))),
                warmup_frames=sum(r.get('frames',48)<48 for r in traces),
@@ -74,4 +77,12 @@ def report(path):
 
 
 if __name__=='__main__':
-    report(Path(sys.argv[1]))
+    path = Path(sys.argv[1])
+    if "--export" in sys.argv and sys.platform.startswith("linux"):
+        import fcntl
+        with (path / "session.jsonl").open("rb") as fp:
+            try:
+                fcntl.flock(fp, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                sys.exit("Recording still active. Stop the model with Ctrl+C before export.")
+    report(path)

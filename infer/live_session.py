@@ -13,6 +13,9 @@ class Session:
         self.path = Path(root).expanduser() / time.strftime("%Y%m%d-%H%M%S-{}".format(os.getpid()))
         self.path.mkdir(mode=0o700, parents=True, exist_ok=False)
         self.fp = (self.path / "session.jsonl").open("x", encoding="utf-8")
+        if os.name == "posix":
+            import fcntl
+            fcntl.flock(self.fp, fcntl.LOCK_EX | fcntl.LOCK_NB)
         tmp = self.path.parent / (".current-%s" % os.getpid())
         tmp.write_text(str(self.path.resolve()), encoding="utf8")
         tmp.replace(self.path.parent / "current.txt")
