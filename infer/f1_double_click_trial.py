@@ -425,7 +425,10 @@ def main():
     parser.add_argument("--short-cross", action="store_true",
                         help="组合版实验：跨类冷却 600ms，同类保持 1200ms")
     parser.add_argument("--p01", action="store_true", help="P01 TCN with direct double click")
+    parser.add_argument("--fixed720", action="store_true", help="P01 fixed 720 ms fallback")
     args = parser.parse_args()
+    if args.fixed720 and not args.p01:
+        parser.error("--fixed720 requires --p01")
     if args.p01 and (args.fast_release or args.short_cross):
         parser.error("P01 cannot use F1 fast release or short cross")
     if args.short_cross and args.pinch_mode != "combined":
@@ -441,8 +444,9 @@ def main():
     torch.set_num_threads(1)
     if args.p01:
         from p01_tcn import P01
-        model, pair = P01(), None
-        cooldown = dict(profile="p01", min_ms=288, background_frames=3,
+        model, pair = P01(args.fixed720), None
+        cooldown = dict(profile="p01", min_ms=720 if args.fixed720 else 288,
+                        background_frames=0 if args.fixed720 else 3,
                         interval_ms=round(args.interval * 1000))
     else:
         pair = BufferedLeftClick(SpectralPairModel(args.pair_model))

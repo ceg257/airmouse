@@ -21,6 +21,12 @@ class TestP01(unittest.TestCase):
         for x in [click]*60 + [bg]*2 + [click]*20:
             self.assertIsNone(r.step(x))
 
+    def test_fixed(self):
+        r = Rearm(fixed720=True)
+        click, bg = np.eye(6)[1], np.eye(6)[0]
+        seq = [click]*3 + [bg]*3 + [click]*57
+        self.assertEqual([i for i,p in enumerate(seq) if r.step(p)], [2,32,62])
+
     def test_dispatch(self):
         actions = []
         def send(b,n,g,ok):

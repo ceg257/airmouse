@@ -36,8 +36,9 @@ class TCN(nn.Module):
 
 
 class Rearm:
-    def __init__(self):
-        self.age = 12
+    def __init__(self, fixed720=False):
+        self.fixed720 = fixed720
+        self.age = 30 if fixed720 else 12
         self.armed = True
         self.idle = self.run = 0
         self.cls = -1
@@ -50,7 +51,8 @@ class Rearm:
         k = int(np.argmax(p))
         self.run = (self.run + 1 if k == self.cls else 1) if k and p[k] >= .90 else 0
         self.cls = k
-        if self.armed and self.run >= 3 and self.age >= 12:
+        ready = self.age >= 30 if self.fixed720 else self.armed and self.age >= 12
+        if ready and self.run >= 3:
             self.armed = False
             self.age = 0
             return k
@@ -59,7 +61,8 @@ class Rearm:
 class P01:
     cfg = {"device": {"emg_hz": 500, "imu_hz": 200, "gap_ms": 60}, "classes": CLASSES}
 
-    def __init__(self):
+    def __init__(self, fixed720=False):
+        self.fixed720 = fixed720
         self.nets = []
         for seed in (23, 43, 73):
             path = Path(__file__).resolve().parents[1] / "weights" / f"tcn_solo_{seed}.pt"
@@ -72,7 +75,7 @@ class P01:
         self.reset()
 
     def reset(self):
-        self.decoder = Rearm()
+        self.decoder = Rearm(self.fixed720)
         self.history = deque(maxlen=48)
         self.zi = np.zeros((2, 9))
 
